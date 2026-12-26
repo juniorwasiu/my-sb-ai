@@ -1,4 +1,5 @@
-// Refuses cross-origin browser requests so another origin cannot spend this app's model key or drive its tools. This is not authentication: add your own before you deploy the app publicly.
+// Refuses cross-origin browser requests so another origin cannot spend this app's model key or drive its tools.
+// Supports reverse proxies (Coolify/Traefik) where req.url carries the internal container address while Host / X-Forwarded-Host carries the public domain.
 export function isAllowedRequestContext(req: Request) {
   const fetchSite = req.headers.get("sec-fetch-site");
   if (fetchSite !== null) {
@@ -9,7 +10,24 @@ export function isAllowedRequestContext(req: Request) {
   if (origin === null) return true;
 
   try {
-    return new URL(origin).origin === new URL(req.url).origin;
+    const originUrl = new URL(origin);
+    const reqUrl = new URL(req.url);
+    if (originUrl.origin === reqUrl.origin) return true;
+
+    const forwardedHost = (
+      req.headers.get("x-forwarded-host") ||
+      req.headers.get("host") ||
+      ""
+    )
+      .split(",")[0]
+      .trim()
+      .toLowerCase();
+
+    if (forwardedHost && originUrl.host.toLowerCase() === forwardedHost) {
+      return true;
+    }
+
+    return false;
   } catch {
     return false;
   }
