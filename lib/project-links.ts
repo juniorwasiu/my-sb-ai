@@ -36,6 +36,13 @@ export const PROJECT_LINKS: ProjectLink[] = [
     keywords: ["match", "match detail", "details", "game", "/match"],
   },
   {
+    id: "monitor",
+    label: "VPS Monitor",
+    url: "/monitor",
+    description: "Live VPS health, RAM, CPU, disk usage, and 7-day scraper status",
+    keywords: ["monitor", "vps", "health", "ram", "cpu", "server", "/monitor"],
+  },
+  {
     id: "api-live",
     label: "Live Matches JSON API",
     url: "/api/scraper/live",

@@ -26,8 +26,8 @@ const ODDS_CACHE_FILE = path.join(DATA_DIR, 'odds_cache.json');
 const STATUS_FILE = path.join(DATA_DIR, 'status.json');
 
 const RETENTION_DAYS = 7;
-const LIVE_POLL_INTERVAL_MS = 5000;
-const RESULTS_POLL_INTERVAL_MS = 15000;
+const LIVE_POLL_INTERVAL_MS = 10000;
+const RESULTS_POLL_INTERVAL_MS = 20000;
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 
 const SPORTYBET_HEADERS = {
@@ -423,13 +423,34 @@ async function pollLiveAndUpcoming() {
   assignRoundPositions(livePlaying);
   assignRoundPositions(upcoming);
 
+  // Preserve previous non-empty live/upcoming list on transient SportyBet rate-limit blips
+  const prevFeed = readJsonSafe(LIVE_FILE, null);
+  const prevAgeMs = prevFeed?.updated_at
+    ? Date.now() - Date.parse(prevFeed.updated_at)
+    : Number.MAX_SAFE_INTEGER;
+  const canReusePrev = prevAgeMs < 90_000;
+
+  const finalLive =
+    livePlaying.length > 0
+      ? livePlaying
+      : canReusePrev && Array.isArray(prevFeed?.live_matches)
+        ? prevFeed.live_matches
+        : [];
+
+  const finalUpcoming =
+    upcoming.length > 0
+      ? upcoming
+      : canReusePrev && Array.isArray(prevFeed?.upcoming_matches)
+        ? prevFeed.upcoming_matches
+        : [];
+
   const payload = {
     updated_at: now.toISOString(),
     today: todayISO,
-    live_count: livePlaying.length,
-    upcoming_count: upcoming.length,
-    live_matches: livePlaying,
-    upcoming_matches: upcoming,
+    live_count: finalLive.length,
+    upcoming_count: finalUpcoming.length,
+    live_matches: finalLive,
+    upcoming_matches: finalUpcoming,
   };
 
   writeJsonAtomic(LIVE_FILE, payload);

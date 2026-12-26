@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { MessageSquare, Radio, Trophy } from "lucide-react";
+import { Activity, MessageSquare, Radio, Trophy } from "lucide-react";
 
 const NAV_ITEMS = [
   { href: "/", label: "AI Chat", shortLabel: "AI Chat", icon: MessageSquare },
@@ -12,6 +12,12 @@ const NAV_ITEMS = [
     label: "Results (7 Days)",
     shortLabel: "Results",
     icon: Trophy,
+  },
+  {
+    href: "/monitor",
+    label: "VPS Monitor",
+    shortLabel: "Monitor",
+    icon: Activity,
   },
 ];
 
@@ -60,7 +66,7 @@ export function MobileBottomNav() {
       aria-label="Mobile Navigation"
       className="fixed inset-x-0 bottom-0 z-40 border-t bg-background/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
     >
-      <div className="mx-auto grid h-14 max-w-md grid-cols-3 items-center gap-1 px-2">
+      <div className="mx-auto grid h-14 max-w-md grid-cols-4 items-center gap-1 px-2">
         {NAV_ITEMS.map(({ href, shortLabel, icon: Icon }) => {
           const active = isNavActive(pathname, href);
           return (
