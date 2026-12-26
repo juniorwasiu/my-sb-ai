@@ -6,10 +6,12 @@ import {
   convertToModelMessages,
   createUIMessageStream,
   createUIMessageStreamResponse,
+  pruneMessages,
   stepCountIs,
   streamText,
   tool,
   toUIMessageStream,
+  type ModelMessage,
   type UIMessage,
 } from "ai";
 import { z } from "zod";
@@ -46,7 +48,7 @@ const SYSTEM_BASE_INSTRUCTION = [
   "DATE & TIME DISPLAY RULE: Whenever you list any match or round (in tables or lists), ALWAYS include the exact day and date alongside the kickoff time (for example 'Sat, 2026-12-26 15:42'), never just the time alone.",
   "BACK-TO-BACK & H2H FORMAT RULE: For every position command and head-to-head query, ALWAYS show: (1) the back-to-back sequence strip using H (Home Win), D (Draw), A (Away Win) with exact scores, e.g. 'H(2-1) | D(1-1) | A(0-2) | H(3-0)' (newest first), and (2) the Head-to-Head (H/D/A) record with exact Correct Scores for the live/next matchup (or requested H2H teams), including the most frequent exact scorelines.",
   "Whenever the user asks about live matches, upcoming matches, odds, recent results, Double Chance (1X, 12 Home or Away, X2), slot positions (/position, /home-position, /away-position, /draw-position, /dc-position, /over-position, /btts-position, /ht-position, /live-position, /odds-position, /streak), team form, head-to-head records, or scraper status, ALWAYS call the appropriate tool first and base your answer strictly on the returned data.",
-  "SPORTYBET BOOKING RULE: Whenever the user asks to book a match, generate a SportyBet booking code, build a betslip/accumulator, or uses /book, ALWAYS call book_vfootball_matches directly (never invent or guess a booking code). Present the real booking code prominently, the clickable shareable SportyBet URL, total combined odds, and every booked leg with League, Position, Day/Date/Time, Matchup, Market/Pick, and Odd. If a selection fails (e.g. suspended market or finished match), report the exact error clearly and suggest the next available upcoming match.",
+  "SPORTYBET BOOKING RULE: Whenever the user asks to book a match, generate a SportyBet booking code, build a betslip/accumulator, or uses /book, ALWAYS call book_vfootball_matches directly (never invent or guess a booking code). When scanning live matches to book, ALWAYS pass `bookableOnly: true` to `get_live_matches` so you skip suspended late-minute matches and book on the first try. Present the real booking code prominently, the clickable shareable SportyBet URL, total combined odds, and every booked leg with League, Position, Day/Date/Time, Matchup, Market/Pick, and Odd. If a selection fails (e.g. suspended market or finished match), report the exact error clearly and suggest the next available upcoming match.",
   "EMAIL SENDING RULE: Whenever the user asks to email something (a summary, match results, position analysis, booking code, code snippet, or any report), call the `send_email` tool with a clear subject, optional subtitle, clean structured markdown content (headings, bullet lists, tables, fenced ``` code blocks when showing code, and full clickable https:// links), optional `bookingCode` (ALWAYS pass `bookingCode` whenever emailing a SportyBet booking code so the code is prominently displayed, not just the link), and optional CTA button. Never include em-dashes in email subjects, bodies, or chat replies.",
   "Write clearly and naturally like a helpful human. Never use em-dashes; use commas, periods, colons, or parentheses instead.",
   buildProjectLinksPromptSection(),
@@ -176,13 +178,35 @@ const sportsDataTools = {
         .describe("ALL (default, last 7 days), TODAY, or YYYY-MM-DD"),
     }),
     execute: async ({ league, position, lastN, focus, date }) => {
-      return trackPositionAcrossRounds({
+      const res = trackPositionAcrossRounds({
         league: league ?? "ALL",
         position,
         lastN: lastN ?? 10,
         focus: focus ?? "all",
         date: date ?? "ALL",
       });
+      if ("rounds" in res && Array.isArray(res.rounds)) {
+        return {
+          ...res,
+          rounds: res.rounds.map((r) => ({
+            date: r.date,
+            time: r.time,
+            league: r.league,
+            position: r.position,
+            game_id: r.game_id,
+            home_team: r.home_team,
+            away_team: r.away_team,
+            score: r.score,
+            ht_score: r.ht_score,
+            result_code: r.result_code,
+            double_chance: r.double_chance,
+            home_or_away_12: r.home_or_away_12,
+            total_goals: r.total_goals,
+            odds: r.odds,
+          })),
+        };
+      }
+      return res;
     },
   }),
   scan_all_positions_streaks: tool({
@@ -221,15 +245,51 @@ const sportsDataTools = {
         .string()
         .optional()
         .describe("Optional team code or game_id filter, e.g. ARS, RMA, PSG"),
+      bookableOnly: z
+        .boolean()
+        .optional()
+        .describe("Set true when looking for a live or upcoming match to book; filters out suspended matches that have no open odds"),
       limit: z.number().int().min(1).max(200).optional(),
     }),
-    execute: async ({ status, league, team, limit }) => {
-      return queryLiveMatches({
+    execute: async ({ status, league, team, bookableOnly, limit }) => {
+      const res = queryLiveMatches({
         status: status ?? "ALL",
         league: league ?? "ALL",
         team: team ?? "",
-        limit: limit ?? 60,
+        limit: bookableOnly ? 100 : (limit ?? 35),
       });
+      const mapped = res.matches
+        .map((m) => {
+          const bookable = Boolean(
+            m.odds &&
+              (m.odds.home_win !== undefined ||
+                m.odds.over !== undefined ||
+                m.odds.away_win !== undefined),
+          );
+          return {
+            game_id: m.game_id,
+            league: m.league,
+            position: m.position,
+            match_date: m.match_date,
+            match_time: m.match_time,
+            home_team: m.home_team,
+            away_team: m.away_team,
+            score: m.score,
+            ht_score: m.ht_score,
+            match_status: m.match_status,
+            played_seconds: m.played_seconds,
+            status: m.status,
+            bookable,
+            odds: m.odds,
+          };
+        })
+        .filter((m) => (bookableOnly ? m.bookable : true))
+        .slice(0, limit ?? 35);
+      return {
+        ...res,
+        total_matching: bookableOnly ? mapped.length : res.total_matching,
+        matches: mapped,
+      };
     },
   }),
   get_match_results: tool({
@@ -251,12 +311,27 @@ const sportsDataTools = {
       limit: z.number().int().min(1).max(200).optional(),
     }),
     execute: async ({ date, league, team, limit }) => {
-      return queryMatchResults({
+      const res = queryMatchResults({
         date: date ?? "TODAY",
         league: league ?? "ALL",
         team: team ?? "",
-        limit: limit ?? 80,
+        limit: limit ?? 40,
       });
+      return {
+        ...res,
+        matches: res.matches.map((m) => ({
+          game_id: m.game_id,
+          league: m.league,
+          position: m.position,
+          match_date: m.match_date,
+          match_time: m.match_time,
+          home_team: m.home_team,
+          away_team: m.away_team,
+          score: m.score,
+          ht_score: m.ht_score,
+          odds: m.odds,
+        })),
+      };
     },
   }),
   get_team_or_league_stats: tool({
@@ -454,6 +529,12 @@ export async function POST(req: Request) {
     ...sportsDataTools,
   };
 
+  // Keep the system prefix 100% static so OpenAI, Gemini, DeepSeek, and Anthropic
+  // achieve maximum prompt cache hits on every turn.
+  const staticSystem = [SYSTEM_BASE_INSTRUCTION, system]
+    .filter(Boolean)
+    .join("\n\n");
+
   const slashDirective = buildSlashCommandDirective(latestUserText);
   const attachedContext =
     attachedResponses.length > 0
@@ -467,20 +548,58 @@ export async function POST(req: Request) {
         ].join("\n")
       : null;
 
-  const combinedSystem = [
-    system,
-    SYSTEM_BASE_INSTRUCTION,
-    slashDirective,
-    attachedContext,
-  ]
+  const rawModelMessages = await convertToModelMessages(messages, {
+    tools: combinedTools,
+  });
+
+  // Prune bulky reasoning traces and stale multi-turn tool JSON while keeping
+  // all user prompts, all final AI replies, and the most recent 2 turns' tool calls.
+  const prunedMessages = pruneMessages({
+    messages: rawModelMessages,
+    reasoning: "before-last-message",
+    toolCalls: "before-last-2-messages",
+    emptyMessages: "remove",
+  });
+
+  // Append dynamic per-turn context (slash directive + attached saved replies)
+  // at the tail of messages instead of inside `system` so prefix caching stays intact.
+  const dynamicTurnNotes = [slashDirective, attachedContext]
     .filter(Boolean)
     .join("\n\n");
+
+  const finalMessages: ModelMessage[] = [...prunedMessages];
+  if (dynamicTurnNotes) {
+    const lastIdx = finalMessages.length - 1;
+    const insertAt =
+      lastIdx >= 0 && finalMessages[lastIdx].role === "user"
+        ? lastIdx
+        : finalMessages.length;
+    finalMessages.splice(insertAt, 0, {
+      role: "user",
+      content: `[Turn Context]\n${dynamicTurnNotes}`,
+    });
+  }
+
+  // For Anthropic, emit the static system prompt as an explicitly cached prefix message.
+  const messagesWithSystem: ModelMessage[] =
+    provider === "anthropic"
+      ? [
+          {
+            role: "system",
+            content: staticSystem,
+            providerOptions: {
+              anthropic: { cacheControl: { type: "ephemeral" } },
+            },
+          },
+          ...finalMessages,
+        ]
+      : finalMessages;
 
   const result = streamText({
     abortSignal: req.signal,
     model: buildLanguageModel(provider, model, resolvedKey, baseUrl),
-    messages: await convertToModelMessages(messages, { tools: combinedTools }),
-    system: combinedSystem,
+    messages: messagesWithSystem,
+    ...(provider === "anthropic" ? {} : { system: staticSystem }),
     tools: combinedTools,
     stopWhen: stepCountIs(5),
     experimental_toolApprovalSecret: approvalSecret,

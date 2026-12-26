@@ -17,6 +17,7 @@ RUN mkdir -p /app/scraper/data/results && chmod +x /app/start.sh
 
 ENV NODE_ENV=production
 ENV PORT=3000
+ENV SCRAPER_DATA_DIR=/app/scraper/data
 
 EXPOSE 3000
 

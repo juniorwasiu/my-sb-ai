@@ -12,9 +12,14 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
-const DATA_DIR = path.join(__dirname, 'data');
+const DATA_DIR =
+  process.env.SCRAPER_DATA_DIR ||
+  (process.env.NODE_ENV === 'production'
+    ? path.join(__dirname, 'data')
+    : path.join(os.homedir(), '.my-sb-ai-data'));
 const RESULTS_DIR = path.join(DATA_DIR, 'results');
 const LIVE_FILE = path.join(DATA_DIR, 'live_matches.json');
 const ODDS_CACHE_FILE = path.join(DATA_DIR, 'odds_cache.json');

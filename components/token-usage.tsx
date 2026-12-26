@@ -119,7 +119,10 @@ export function AssistantMessageTokenBadge() {
       {cached > 0 && (
         <>
           <span>|</span>
-          <span>Cached: {cached.toLocaleString()}</span>
+          <span>
+            Cached: {cached.toLocaleString()}
+            {input > 0 ? ` (${Math.round((cached / input) * 100)}%)` : ""}
+          </span>
         </>
       )}
       <span>|</span>

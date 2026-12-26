@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 export interface MatchOdds {
@@ -72,7 +73,11 @@ export interface ScraperStatus {
   updated_at: string | null;
 }
 
-export const SCRAPER_DATA_DIR = path.join(process.cwd(), "scraper", "data");
+export const SCRAPER_DATA_DIR =
+  process.env.SCRAPER_DATA_DIR ||
+  (process.env.NODE_ENV === "production"
+    ? path.join(process.cwd(), "scraper", "data")
+    : path.join(os.homedir(), ".my-sb-ai-data"));
 export const SCRAPER_RESULTS_DIR = path.join(SCRAPER_DATA_DIR, "results");
 export const SCRAPER_LIVE_FILE = path.join(SCRAPER_DATA_DIR, "live_matches.json");
 export const SCRAPER_STATUS_FILE = path.join(SCRAPER_DATA_DIR, "status.json");
