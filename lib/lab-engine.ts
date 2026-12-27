@@ -2109,6 +2109,17 @@ export async function runFullLab(
     ),
   );
 
+  // Do not save a broken 0-booking-code run if SportyBet could not book any leg
+  const successfulBookings = bookings.filter((b) => b.ok && b.booking_code);
+  if (successfulBookings.length === 0) {
+    const firstErr =
+      bookings.find((b) => b.error)?.error ||
+      "Could not fetch active vFootball matches from SportyBet right now.";
+    throw new Error(
+      `${firstErr} No empty Lab run was saved. Please try again in a few seconds.`,
+    );
+  }
+
   // 4. Commit run & strategy updates atomically under the in-process store lock
   return withLabStoreLock(() => {
     const store = readLabStore();
@@ -2236,6 +2247,17 @@ export async function runScopedLab(
       ),
     ),
   );
+
+  // Do not save a broken 0-booking-code run if SportyBet could not book any leg
+  const successfulBookings = bookings.filter((b) => b.ok && b.booking_code);
+  if (successfulBookings.length === 0) {
+    const firstErr =
+      bookings.find((b) => b.error)?.error ||
+      "Could not fetch active vFootball matches from SportyBet right now.";
+    throw new Error(
+      `${firstErr} No empty Lab run was saved. Please try again in a few seconds.`,
+    );
+  }
 
   return withLabStoreLock(() => {
     const store = readLabStore();

@@ -572,75 +572,134 @@ async function fetchVFootballEventsUncached(
   const liveMap = new Map<string, VFootballEvent>();
   const upcomingMap = new Map<string, VFootballEvent>();
 
-  const liveUrl = `https://www.sportybet.com/api/${region}/factsCenter/liveOrPrematchEvents?sportId=${encodeURIComponent(VFOOTBALL_SPORT_ID)}&marketId=1,18,10,29&_t=${Date.now()}`;
-  const upcomingUrls = [1, 2, 3, 4, 5].map(
-    (pageNum) =>
-      `https://www.sportybet.com/api/${region}/factsCenter/pcUpcomingEvents?sportId=${encodeURIComponent(VFOOTBALL_SPORT_ID)}&marketId=1,18,10,29&pageSize=100&pageNum=${pageNum}&_t=${Date.now()}`,
-  );
+  const fetchBatch = async (pages: number[]) => {
+    const liveUrl = `https://www.sportybet.com/api/${region}/factsCenter/liveOrPrematchEvents?sportId=${encodeURIComponent(VFOOTBALL_SPORT_ID)}&marketId=1,18,10,29&_t=${Date.now()}`;
+    const upcomingUrls = pages.map(
+      (pageNum) =>
+        `https://www.sportybet.com/api/${region}/factsCenter/pcUpcomingEvents?sportId=${encodeURIComponent(VFOOTBALL_SPORT_ID)}&marketId=1,18,10,29&pageSize=100&pageNum=${pageNum}&_t=${Date.now()}`,
+    );
 
-  const [liveRes, ...upResponses] = await Promise.allSettled([
-    fetch(liveUrl, { headers, signal: AbortSignal.timeout(10000) }),
-    ...upcomingUrls.map((u) =>
-      fetch(u, { headers, signal: AbortSignal.timeout(10000) }),
-    ),
-  ]);
+    const [liveRes, ...upResponses] = await Promise.allSettled([
+      fetch(liveUrl, { headers, signal: AbortSignal.timeout(10000) }),
+      ...upcomingUrls.map((u) =>
+        fetch(u, { headers, signal: AbortSignal.timeout(10000) }),
+      ),
+    ]);
 
-  if (liveRes.status === "fulfilled" && liveRes.value.ok) {
-    try {
-      const json = (await liveRes.value.json()) as {
-        data?:
-          | Array<{ id?: string; categoryName?: string; events?: RawSportyEvent[] }>
-          | {
-              tournaments?: Array<{
-                id?: string;
-                categoryName?: string;
-                events?: RawSportyEvent[];
-              }>;
-            };
-      };
-      const tournaments = Array.isArray(json?.data)
-        ? json.data
-        : json?.data?.tournaments || [];
-      for (const t of tournaments) {
-        const tId = String(t.id || "").trim();
-        for (const rawEv of t.events || []) {
-          const parsed = parseRawEvent(rawEv, t.categoryName || "", now, tId);
-          if (!parsed) continue;
-          if (parsed.status === "LIVE") {
-            liveMap.set(parsed.eventId, parsed);
-          } else {
+    if (liveRes.status === "fulfilled" && liveRes.value.ok) {
+      try {
+        const json = (await liveRes.value.json()) as {
+          data?:
+            | Array<{ id?: string; categoryName?: string; events?: RawSportyEvent[] }>
+            | {
+                tournaments?: Array<{
+                  id?: string;
+                  categoryName?: string;
+                  events?: RawSportyEvent[];
+                }>;
+              };
+        };
+        const tournaments = Array.isArray(json?.data)
+          ? json.data
+          : json?.data?.tournaments || [];
+        for (const t of tournaments) {
+          const tId = String(t.id || "").trim();
+          for (const rawEv of t.events || []) {
+            const parsed = parseRawEvent(rawEv, t.categoryName || "", now, tId);
+            if (!parsed) continue;
+            if (parsed.status === "LIVE") {
+              liveMap.set(parsed.eventId, parsed);
+            } else {
+              upcomingMap.set(parsed.eventId, parsed);
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed live payload; upcoming pages may still succeed
+      }
+    }
+
+    for (const res of upResponses) {
+      if (res.status !== "fulfilled" || !res.value.ok) continue;
+      try {
+        const json = (await res.value.json()) as {
+          data?: {
+            tournaments?: Array<{
+              id?: string;
+              categoryName?: string;
+              events?: RawSportyEvent[];
+            }>;
+          };
+        };
+        const tournaments = json?.data?.tournaments || [];
+        for (const t of tournaments) {
+          const tId = String(t.id || "").trim();
+          for (const rawEv of t.events || []) {
+            const parsed = parseRawEvent(rawEv, t.categoryName || "", now, tId);
+            if (!parsed || liveMap.has(parsed.eventId)) continue;
             upcomingMap.set(parsed.eventId, parsed);
           }
         }
+      } catch {
+        // Ignore single page parse error
       }
-    } catch {
-      // Ignore malformed live payload; upcoming pages may still succeed
     }
+  };
+
+  await fetchBatch([1, 2, 3, 4, 5]);
+
+  // Retry once after a short delay if SportyBet returned an empty burst
+  if (liveMap.size === 0 && upcomingMap.size === 0) {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    await fetchBatch([1, 2, 3]);
   }
 
-  for (const res of upResponses) {
-    if (res.status !== "fulfilled" || !res.value.ok) continue;
+  // Fallback to fresh local live_matches.json when SportyBet list endpoints are temporarily blocked
+  if (liveMap.size === 0 && upcomingMap.size === 0) {
     try {
-      const json = (await res.value.json()) as {
-        data?: {
-          tournaments?: Array<{
-            id?: string;
-            categoryName?: string;
-            events?: RawSportyEvent[];
-          }>;
+      const localFeed = readLiveFeed();
+      const mapLocalRecord = (
+        m: (typeof localFeed.live_matches)[number],
+        status: "LIVE" | "UPCOMING",
+      ): VFootballEvent | null => {
+        const eventId = String(m.event_id || "").trim();
+        const gameId = String(m.game_id || "").trim();
+        if (!eventId || !m.home_team || !m.away_team) return null;
+        const parsedMs = Date.parse(`${m.match_date}T${m.match_time}:00`);
+        const estimateStartTime = Number.isFinite(parsedMs)
+          ? parsedMs
+          : Date.now() + 60_000;
+        const startDt = new Date(estimateStartTime);
+        return {
+          eventId,
+          gameId,
+          league: m.league,
+          matchDate: m.match_date,
+          matchTime: m.match_time,
+          dayDateTime: formatDayDateTime(startDt),
+          estimateStartTime,
+          homeTeam: m.home_team,
+          awayTeam: m.away_team,
+          status,
+          matchStatus: m.match_status || (status === "LIVE" ? "LIVE" : "Not start"),
+          score: m.score ?? null,
+          playedSeconds: m.played_seconds ?? null,
+          position: m.position ?? 0,
+          roundSize: m.round_size ?? 10,
+          markets: [],
         };
       };
-      const tournaments = json?.data?.tournaments || [];
-      for (const t of tournaments) {
-        const tId = String(t.id || "").trim();
-        for (const rawEv of t.events || []) {
-          const parsed = parseRawEvent(rawEv, t.categoryName || "", now, tId);
-          if (!parsed || liveMap.has(parsed.eventId)) continue;
-          upcomingMap.set(parsed.eventId, parsed);
-        }
+
+      for (const m of localFeed.live_matches) {
+        const ev = mapLocalRecord(m, "LIVE");
+        if (ev) liveMap.set(ev.eventId, ev);
+      }
+      for (const m of localFeed.upcoming_matches) {
+        const ev = mapLocalRecord(m, "UPCOMING");
+        if (ev && !liveMap.has(ev.eventId)) upcomingMap.set(ev.eventId, ev);
       }
     } catch {
-      // Ignore single page parse error
+      // Local fallback optional
     }
   }
 
@@ -706,13 +765,24 @@ export async function fetchVFootballEvents(
     return cached.promise;
   }
 
-  const promise = fetchVFootballEventsUncached(region).catch((err) => {
-    const current = eventsFetchCache.get(region);
-    if (current && current.promise === promise) {
-      eventsFetchCache.delete(region);
-    }
-    throw err;
-  });
+  const promise = fetchVFootballEventsUncached(region)
+    .then((result) => {
+      // Never poison the cache with an empty response from a transient SportyBet hiccup
+      if (result.live.length === 0 && result.upcoming.length === 0) {
+        const current = eventsFetchCache.get(region);
+        if (current && current.promise === promise) {
+          eventsFetchCache.delete(region);
+        }
+      }
+      return result;
+    })
+    .catch((err) => {
+      const current = eventsFetchCache.get(region);
+      if (current && current.promise === promise) {
+        eventsFetchCache.delete(region);
+      }
+      throw err;
+    });
 
   eventsFetchCache.set(region, {
     expiresAt: nowMs + EVENTS_CACHE_TTL_MS,
