@@ -43,6 +43,7 @@ import type {
 } from "@/lib/lab-engine";
 
 type LabTab = "runs" | "bookings" | "rankings" | "elite80" | "timeframes";
+type RunCompletionFilter = "all" | "completed" | "active";
 type RankSort = "all_time" | "today";
 type TimeframeFilter = "ALL" | LabTimeframe;
 type BookingSourceFilter = "all" | "chat" | "lab" | "live" | "match";
@@ -268,6 +269,43 @@ function getFullCodeStatus(settlement: SettlementSummary): {
   };
 }
 
+function getRunCompletionMeta(settlement: SettlementSummary): {
+  isCompleted: boolean;
+  label: string;
+  badgeClass: string;
+} {
+  if (settlement.totalLegs === 0) {
+    return {
+      isCompleted: false,
+      label: "No Booked Legs",
+      badgeClass:
+        "border-zinc-200 bg-muted/40 text-muted-foreground dark:border-zinc-800",
+    };
+  }
+  if (settlement.pendingLegs === 0) {
+    return {
+      isCompleted: true,
+      label: "Completed (All Played)",
+      badgeClass:
+        "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
+    };
+  }
+  if (settlement.settledLegs > 0) {
+    return {
+      isCompleted: false,
+      label: `In Progress (${settlement.settledLegs}/${settlement.totalLegs} played)`,
+      badgeClass:
+        "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
+    };
+  }
+  return {
+    isCompleted: false,
+    label: `Pending (${settlement.pendingLegs} left)`,
+    badgeClass:
+      "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400",
+  };
+}
+
 function getSettlementBadgeClass(status: SettlementSummary["status"]): string {
   switch (status) {
     case "WON":
@@ -329,6 +367,8 @@ export default function PatternLabPage() {
     React.useState<BookingSourceFilter>("all");
   const [bookingStatusFilter, setBookingStatusFilter] =
     React.useState<BookingStatusFilter>("all");
+  const [runCompletionFilter, setRunCompletionFilter] =
+    React.useState<RunCompletionFilter>("all");
 
   const [specInput, setSpecInput] = React.useState("");
   const [minOddInput, setMinOddInput] = React.useState("");
@@ -1367,61 +1407,156 @@ export default function PatternLabPage() {
                 </Button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-                {runs.map((run) => {
-                  const reusedCount = run.analyses.filter(
-                    (a) => a.reusedFromWinner,
+              <>
+                {(() => {
+                  const completedRunsCount = runs.filter(
+                    (r) =>
+                      r.settlement.totalLegs > 0 &&
+                      r.settlement.pendingLegs === 0,
                   ).length;
-                  const freshCount = run.analyses.length - reusedCount;
-                  const bookedAnalyses = run.analyses.filter(
-                    (a) => a.booking.booking_code,
-                  );
-                  const runLegs = run.analyses.flatMap((a) => a.booking.legs);
-                  const runMetrics = extractEvRoi(run.settlement, run, runLegs);
-                  const wonCodesInRun = run.analyses.filter(
-                    (a) => getFullCodeStatus(a.settlement).label === "CODE WON",
-                  ).length;
+                  const activeRunsCount = runs.length - completedRunsCount;
+                  const filteredRuns = runs.filter((r) => {
+                    const done =
+                      r.settlement.totalLegs > 0 &&
+                      r.settlement.pendingLegs === 0;
+                    if (runCompletionFilter === "completed") return done;
+                    if (runCompletionFilter === "active") return !done;
+                    return true;
+                  });
 
                   return (
-                    <article
-                      key={run.id}
-                      className={`flex min-w-0 flex-col justify-between gap-3 rounded-2xl border bg-card p-3.5 sm:p-4 ${
-                        wonCodesInRun > 0
-                          ? "border-emerald-400/80 shadow-md shadow-emerald-500/15 dark:border-emerald-600/80 dark:shadow-emerald-500/10"
-                          : "border-zinc-200 shadow-sm dark:border-zinc-800"
-                      }`}
-                    >
-                      <div className="flex min-w-0 flex-col gap-2.5">
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                            <span
-                              className={`shrink-0 rounded-md px-2 py-0.5 font-mono text-[11px] font-bold ${
-                                run.mode === "FULL_5"
-                                  ? "bg-primary/15 text-primary"
-                                  : "bg-violet-500/15 text-violet-700 dark:text-violet-400"
-                              }`}
-                            >
-                              {run.mode}
-                            </span>
-                            {run.spec && (
-                              <span className="min-w-0 max-w-full break-words rounded-md border bg-muted/50 px-2 py-0.5 text-[11px] font-medium">
-                                {run.spec}
-                              </span>
-                            )}
-                            <span className="min-w-0 break-all font-mono text-[11px] text-muted-foreground">
-                              {run.id}
-                            </span>
-                          </div>
-
-                          <span
-                            className={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold ${getSettlementBadgeClass(run.settlement.status)}`}
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-card px-3 py-2 shadow-xs dark:border-zinc-800">
+                        <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:pb-0">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={
+                              runCompletionFilter === "all"
+                                ? "default"
+                                : "outline"
+                            }
+                            onClick={() => setRunCompletionFilter("all")}
+                            className="h-8 shrink-0 px-2.5 text-xs sm:h-7"
                           >
-                            {run.settlement.status}
-                            {run.settlement.settledLegs > 0
-                              ? ` (${run.settlement.hitRatePct}%)`
-                              : ""}
-                          </span>
+                            All Runs ({runs.length})
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={
+                              runCompletionFilter === "completed"
+                                ? "default"
+                                : "outline"
+                            }
+                            onClick={() => setRunCompletionFilter("completed")}
+                            className="h-8 shrink-0 gap-1 px-2.5 text-xs sm:h-7"
+                          >
+                            <CheckCircle2 className="size-3.5 text-emerald-500" />
+                            <span>Completed ({completedRunsCount})</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={
+                              runCompletionFilter === "active"
+                                ? "default"
+                                : "outline"
+                            }
+                            onClick={() => setRunCompletionFilter("active")}
+                            className="h-8 shrink-0 px-2.5 text-xs sm:h-7"
+                          >
+                            In Progress / Pending ({activeRunsCount})
+                          </Button>
                         </div>
+                        <span className="text-[11px] text-muted-foreground">
+                          {completedRunsCount} of {runs.length} runs have all legs
+                          played
+                        </span>
+                      </div>
+
+                      {filteredRuns.length === 0 ? (
+                        <div className="rounded-xl border bg-card p-6 text-center text-xs text-muted-foreground">
+                          No runs match this completion filter yet.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                          {filteredRuns.map((run) => {
+                            const reusedCount = run.analyses.filter(
+                              (a) => a.reusedFromWinner,
+                            ).length;
+                            const freshCount =
+                              run.analyses.length - reusedCount;
+                            const bookedAnalyses = run.analyses.filter(
+                              (a) => a.booking.booking_code,
+                            );
+                            const runLegs = run.analyses.flatMap(
+                              (a) => a.booking.legs,
+                            );
+                            const runMetrics = extractEvRoi(
+                              run.settlement,
+                              run,
+                              runLegs,
+                            );
+                            const wonCodesInRun = run.analyses.filter(
+                              (a) =>
+                                getFullCodeStatus(a.settlement).label ===
+                                "CODE WON",
+                            ).length;
+                            const completionMeta = getRunCompletionMeta(
+                              run.settlement,
+                            );
+
+                            return (
+                              <article
+                                key={run.id}
+                                className={`flex min-w-0 flex-col justify-between gap-3 rounded-2xl border bg-card p-3.5 sm:p-4 ${
+                                  wonCodesInRun > 0
+                                    ? "border-emerald-400/80 shadow-md shadow-emerald-500/15 dark:border-emerald-600/80 dark:shadow-emerald-500/10"
+                                    : "border-zinc-200 shadow-sm dark:border-zinc-800"
+                                }`}
+                              >
+                                <div className="flex min-w-0 flex-col gap-2.5">
+                                  <div className="flex flex-wrap items-start justify-between gap-2">
+                                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                      <span
+                                        className={`shrink-0 rounded-md px-2 py-0.5 font-mono text-[11px] font-bold ${
+                                          run.mode === "FULL_5"
+                                            ? "bg-primary/15 text-primary"
+                                            : "bg-violet-500/15 text-violet-700 dark:text-violet-400"
+                                        }`}
+                                      >
+                                        {run.mode}
+                                      </span>
+                                      {run.spec && (
+                                        <span className="min-w-0 max-w-full break-words rounded-md border bg-muted/50 px-2 py-0.5 text-[11px] font-medium">
+                                          {run.spec}
+                                        </span>
+                                      )}
+                                      <span className="min-w-0 break-all font-mono text-[11px] text-muted-foreground">
+                                        {run.id}
+                                      </span>
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span
+                                        className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${completionMeta.badgeClass}`}
+                                      >
+                                        {completionMeta.isCompleted && (
+                                          <CheckCircle2 className="size-3 shrink-0" />
+                                        )}
+                                        <span>{completionMeta.label}</span>
+                                      </span>
+                                      <span
+                                        className={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold ${getSettlementBadgeClass(run.settlement.status)}`}
+                                      >
+                                        {run.settlement.status}
+                                        {run.settlement.settledLegs > 0
+                                          ? ` (${run.settlement.hitRatePct}%)`
+                                          : ""}
+                                      </span>
+                                    </div>
+                                  </div>
 
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                           <span className="min-w-0 break-words">
@@ -1552,6 +1687,11 @@ export default function PatternLabPage() {
                   );
                 })}
               </div>
+                      )}
+                    </>
+                  );
+                })()}
+              </>
             )}
           </section>
         ) : activeTab === "rankings" ? (

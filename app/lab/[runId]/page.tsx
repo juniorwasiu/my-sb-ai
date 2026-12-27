@@ -600,6 +600,21 @@ export default function LabRunDetailPage() {
                     >
                       {run.settlement.status} ({run.settlement.hitRatePct}%)
                     </span>
+                    {run.settlement.totalLegs > 0 && run.settlement.pendingLegs === 0 ? (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                        <CheckCircle2 className="size-3 shrink-0" />
+                        <span>Completed (All Played)</span>
+                      </span>
+                    ) : run.settlement.settledLegs > 0 ? (
+                      <span className="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                        In Progress ({run.settlement.settledLegs}/
+                        {run.settlement.totalLegs} played)
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-sky-700 dark:text-sky-400">
+                        Pending ({run.settlement.pendingLegs} left)
+                      </span>
+                    )}
                   </div>
 
                   <h1 className="min-w-0 break-all font-mono text-base font-bold sm:text-lg">

@@ -1666,6 +1666,81 @@ export function parseLabSpec(spec: string): ParsedLabSpec {
   return { raw, league, position, market, timeframe, minOdd };
 }
 
+function parseMinutesOfDay(hhmm: string | null | undefined): number | null {
+  const m = String(hhmm || "").trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+    return null;
+  }
+  return hh * 60 + mm;
+}
+
+/**
+ * SportyBet recycles 5-digit game_ids across different leagues and kickoff times.
+ * Never settle a leg by game_id alone: always verify teams, date, and kickoff time.
+ */
+function isMatchingResultForLeg(
+  leg: BookedLegWithStatus,
+  res: ResultMatchRecord,
+): boolean {
+  if (!res.score) return false;
+  const legHome = String(leg.home_team || "").trim().toLowerCase();
+  const legAway = String(leg.away_team || "").trim().toLowerCase();
+  const resHome = String(res.home_team || "").trim().toLowerCase();
+  const resAway = String(res.away_team || "").trim().toLowerCase();
+  if (!legHome || !legAway || legHome !== resHome || legAway !== resAway) {
+    return false;
+  }
+
+  const legLeague = String(leg.league || "").trim().toLowerCase();
+  const resLeague = String(res.league || "").trim().toLowerCase();
+  if (legLeague && resLeague && legLeague !== "all" && legLeague !== resLeague) {
+    return false;
+  }
+
+  const legDate = String(leg.match_date || "").trim();
+  const resDate = String(res.match_date || "").trim();
+  if (legDate && resDate && legDate !== resDate) {
+    return false;
+  }
+
+  const legMin = parseMinutesOfDay(leg.match_time);
+  const resMin = parseMinutesOfDay(res.match_time);
+  if (legMin !== null && resMin !== null) {
+    if (Math.abs(legMin - resMin) > 2) return false;
+  } else if (leg.match_time && res.match_time && leg.match_time !== res.match_time) {
+    return false;
+  }
+
+  return true;
+}
+
+function findMatchingResultForLeg(
+  leg: BookedLegWithStatus,
+  byGameId: Map<string, ResultMatchRecord[]>,
+  byMatchKey: Map<string, ResultMatchRecord>,
+): ResultMatchRecord | undefined {
+  const exactKey = `${String(leg.league || "").toLowerCase()}|${leg.match_date}|${leg.match_time}|${String(leg.home_team || "").toLowerCase()}|${String(leg.away_team || "").toLowerCase()}`;
+  const exactHit = byMatchKey.get(exactKey);
+  if (exactHit && isMatchingResultForLeg(leg, exactHit)) {
+    return exactHit;
+  }
+
+  const gid = String(leg.game_id || "").trim();
+  if (gid) {
+    const candidates = byGameId.get(gid) ?? [];
+    for (const candidate of candidates) {
+      if (isMatchingResultForLeg(leg, candidate)) {
+        return candidate;
+      }
+    }
+  }
+
+  return undefined;
+}
+
 /**
  * Verifies all PENDING legs across all stored runs against 7-day completed results,
  * updates strategy win/run counters and lastRunWorked100, and promotes >=80% settled
@@ -1689,12 +1764,15 @@ export function verifyAndSettleLabRuns(): VerifySettlementResult {
   }
 
   const results = readAllSevenDayResults();
-  const byGameId = new Map<string, ResultMatchRecord>();
+  const byGameId = new Map<string, ResultMatchRecord[]>();
   const byMatchKey = new Map<string, ResultMatchRecord>();
 
   for (const r of results) {
     if (r.game_id) {
-      byGameId.set(String(r.game_id).trim(), r);
+      const gid = String(r.game_id).trim();
+      const bucket = byGameId.get(gid);
+      if (bucket) bucket.push(r);
+      else byGameId.set(gid, [r]);
     }
     const key = `${r.league.toLowerCase()}|${r.match_date}|${r.match_time}|${r.home_team.toLowerCase()}|${r.away_team.toLowerCase()}`;
     byMatchKey.set(key, r);
@@ -1712,13 +1790,10 @@ export function verifyAndSettleLabRuns(): VerifySettlementResult {
   for (const run of store.runs) {
     for (const analysis of run.analyses) {
       const legs = analysis.booking?.legs ?? [];
+      let healedLeg = false;
       for (const leg of legs) {
+        const hit = findMatchingResultForLeg(leg, byGameId, byMatchKey);
         if (leg.status === "PENDING") {
-          const hit =
-            (leg.game_id ? byGameId.get(String(leg.game_id).trim()) : undefined) ??
-            byMatchKey.get(
-              `${leg.league.toLowerCase()}|${leg.match_date}|${leg.match_time}|${leg.home_team.toLowerCase()}|${leg.away_team.toLowerCase()}`,
-            );
           if (hit && hit.score) {
             const outcome = evaluateMarketOutcome(leg.market, hit.score);
             if (outcome) {
@@ -1729,6 +1804,13 @@ export function verifyAndSettleLabRuns(): VerifySettlementResult {
               dirty = true;
             }
           }
+        } else if (!hit) {
+          // Self-heal legs falsely settled earlier by a recycled SportyBet game_id
+          leg.status = "PENDING";
+          leg.final_score = null;
+          leg.ht_score = null;
+          healedLeg = true;
+          dirty = true;
         }
       }
 
@@ -1736,6 +1818,14 @@ export function verifyAndSettleLabRuns(): VerifySettlementResult {
         legs,
         analysis.booking?.total_odds,
       );
+      if (healedLeg && nextAnalysisSettlement.status === "PENDING") {
+        if (analysis.countedInStrategyStats) {
+          analysis.countedInStrategyStats = false;
+        }
+        analysis.countedSettledLegs = nextAnalysisSettlement.settledLegs;
+        analysis.countedWonLegs = nextAnalysisSettlement.wonLegs;
+        eliteIndex.delete(`${run.id}|${analysis.id}`);
+      }
       if (
         !analysis.settlement ||
         analysis.settlement.settledLegs !== nextAnalysisSettlement.settledLegs ||

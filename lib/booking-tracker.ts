@@ -426,18 +426,62 @@ function extractDateAndTime(kickoff: string): { date: string | null; time: strin
   };
 }
 
+function parseMinutesOfDay(hhmm: string | null | undefined): number | null {
+  const m = String(hhmm || "").trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+    return null;
+  }
+  return hh * 60 + mm;
+}
+
+/**
+ * SportyBet recycles 5-digit game_ids across different leagues and kickoff times.
+ * Never settle a tracked leg by game_id alone: always verify teams, date, and kickoff time.
+ */
+function isSameFixtureForTrackedLeg(
+  leg: TrackedBookingLeg,
+  res: ResultMatchRecord,
+): boolean {
+  if (!res.score) return false;
+  const legHome = leg.home.trim().toLowerCase();
+  const legAway = leg.away.trim().toLowerCase();
+  const resHome = res.home_team.trim().toLowerCase();
+  const resAway = res.away_team.trim().toLowerCase();
+  if (!legHome || !legAway || legHome !== resHome || legAway !== resAway) {
+    return false;
+  }
+
+  const legLeague = leg.league.trim().toLowerCase();
+  const resLeague = res.league.trim().toLowerCase();
+  if (legLeague && resLeague && legLeague !== "all" && legLeague !== resLeague) {
+    return false;
+  }
+
+  const { date: legDate, time: legTime } = extractDateAndTime(leg.kickoff);
+  if (legDate && res.match_date && legDate !== res.match_date) {
+    return false;
+  }
+
+  const legMin = parseMinutesOfDay(legTime);
+  const resMin = parseMinutesOfDay(res.match_time);
+  if (legMin !== null && resMin !== null) {
+    if (Math.abs(legMin - resMin) > 2) return false;
+  } else if (legTime && res.match_time && legTime !== res.match_time) {
+    return false;
+  }
+
+  return true;
+}
+
 function findMatchingResult(
   leg: TrackedBookingLeg,
-  byGameId: Map<string, ResultMatchRecord>,
+  byGameId: Map<string, ResultMatchRecord[]>,
   byFullKey: Map<string, ResultMatchRecord>,
   byTeamTimeKey: Map<string, ResultMatchRecord>,
 ): ResultMatchRecord | undefined {
-  const gid = String(leg.gameId || "").trim();
-  if (gid) {
-    const hit = byGameId.get(gid);
-    if (hit) return hit;
-  }
-
   const home = leg.home.trim().toLowerCase();
   const away = leg.away.trim().toLowerCase();
   if (!home || !away) return undefined;
@@ -447,11 +491,21 @@ function findMatchingResult(
 
   if (league && date && time) {
     const hit = byFullKey.get(`${league}|${date}|${time}|${home}|${away}`);
-    if (hit) return hit;
+    if (hit && isSameFixtureForTrackedLeg(leg, hit)) return hit;
   }
   if (date && time) {
     const hit = byTeamTimeKey.get(`${date}|${time}|${home}|${away}`);
-    if (hit) return hit;
+    if (hit && isSameFixtureForTrackedLeg(leg, hit)) return hit;
+  }
+
+  const gid = String(leg.gameId || "").trim();
+  if (gid) {
+    const candidates = byGameId.get(gid) ?? [];
+    for (const candidate of candidates) {
+      if (isSameFixtureForTrackedLeg(leg, candidate)) {
+        return candidate;
+      }
+    }
   }
   return undefined;
 }
@@ -543,25 +597,17 @@ export async function settleTrackedBookings(): Promise<SettleTrackedBookingsResu
       return { newlySettledLegs: 0, newlySettledCodes: 0, totalTracked: 0 };
     }
 
-    const hasPendingLeg = store.bookings.some((b) =>
-      b.legs.some((l) => l.status === "PENDING"),
-    );
-    if (!hasPendingLeg) {
-      return {
-        newlySettledLegs: 0,
-        newlySettledCodes: 0,
-        totalTracked: store.bookings.length,
-      };
-    }
-
     const results = queryMatchResults({ date: "ALL", limit: 50000 }).matches;
-    const byGameId = new Map<string, ResultMatchRecord>();
+    const byGameId = new Map<string, ResultMatchRecord[]>();
     const byFullKey = new Map<string, ResultMatchRecord>();
     const byTeamTimeKey = new Map<string, ResultMatchRecord>();
 
     for (const r of results) {
       if (r.game_id) {
-        byGameId.set(String(r.game_id).trim(), r);
+        const gid = String(r.game_id).trim();
+        const bucket = byGameId.get(gid);
+        if (bucket) bucket.push(r);
+        else byGameId.set(gid, [r]);
       }
       const home = r.home_team.trim().toLowerCase();
       const away = r.away_team.trim().toLowerCase();
@@ -577,23 +623,30 @@ export async function settleTrackedBookings(): Promise<SettleTrackedBookingsResu
 
     for (const booking of store.bookings) {
       for (const leg of booking.legs) {
-        if (leg.status !== "PENDING") continue;
         const hit = findMatchingResult(leg, byGameId, byFullKey, byTeamTimeKey);
-        if (!hit || !hit.score) continue;
+        if (leg.status === "PENDING") {
+          if (!hit || !hit.score) continue;
 
-        const outcome = evaluatePickOutcome(
-          leg.pick,
-          leg.market,
-          hit.score,
-          hit.ht_score,
-        );
-        if (outcome) {
-          leg.status = outcome;
-          leg.finalScore = hit.score;
-          if (hit.ht_score) {
-            leg.htScore = hit.ht_score;
+          const outcome = evaluatePickOutcome(
+            leg.pick,
+            leg.market,
+            hit.score,
+            hit.ht_score,
+          );
+          if (outcome) {
+            leg.status = outcome;
+            leg.finalScore = hit.score;
+            if (hit.ht_score) {
+              leg.htScore = hit.ht_score;
+            }
+            newlySettledLegs++;
+            dirty = true;
           }
-          newlySettledLegs++;
+        } else if (!hit) {
+          // Self-heal legs falsely settled earlier by a recycled game_id
+          leg.status = "PENDING";
+          delete leg.finalScore;
+          delete leg.htScore;
           dirty = true;
         }
       }
