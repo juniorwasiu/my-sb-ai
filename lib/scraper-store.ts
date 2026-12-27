@@ -307,6 +307,9 @@ export function computeTeamOrLeagueStats(filters: {
   }
 
   let totalGoals = 0;
+  let over15 = 0;
+  let homeOver15 = 0;
+  let awayOver15 = 0;
   let over25 = 0;
   let btts = 0;
   let teamWins = 0;
@@ -328,6 +331,9 @@ export function computeTeamOrLeagueStats(filters: {
     const scoreKey = `${hg}-${ag}`;
     scoreFreq.set(scoreKey, (scoreFreq.get(scoreKey) ?? 0) + 1);
     totalGoals += hg + ag;
+    if (hg + ag >= 2) over15++;
+    if (hg >= 2) homeOver15++;
+    if (ag >= 2) awayOver15++;
     if (hg + ag > 2.5) over25++;
     if (hg > 0 && ag > 0) btts++;
     const code = hg > ag ? "H" : ag > hg ? "A" : "D";
@@ -360,6 +366,12 @@ export function computeTeamOrLeagueStats(filters: {
     matches_analyzed: scoredCount,
     avg_total_goals:
       scoredCount > 0 ? Number((totalGoals / scoredCount).toFixed(2)) : 0,
+    over_1_5_count: over15,
+    over_1_5_pct: pct(over15),
+    home_over_1_5_count: homeOver15,
+    home_over_1_5_pct: pct(homeOver15),
+    away_over_1_5_count: awayOver15,
+    away_over_1_5_pct: pct(awayOver15),
     over_2_5_count: over25,
     over_2_5_pct: pct(over25),
     btts_count: btts,
@@ -488,6 +500,9 @@ function trackSinglePosition(filters: {
   const homeFlags: boolean[] = [];
   const drawFlags: boolean[] = [];
   const awayFlags: boolean[] = [];
+  const over15Flags: boolean[] = [];
+  const homeOver15Flags: boolean[] = [];
+  const awayOver15Flags: boolean[] = [];
   const over25Flags: boolean[] = [];
   const bttsFlags: boolean[] = [];
   const htDrawFlags: boolean[] = [];
@@ -534,6 +549,9 @@ function trackSinglePosition(filters: {
       dc1XFlags.push(is1X);
       dc12Flags.push(is12);
       dcX2Flags.push(isX2);
+      over15Flags.push(totalGoals >= 2);
+      homeOver15Flags.push(hg >= 2);
+      awayOver15Flags.push(ag >= 2);
       over25Flags.push(totalGoals > 2.5);
       bttsFlags.push(hg > 0 && ag > 0);
       posHdaStrip.push(resultCode);
@@ -653,6 +671,13 @@ function trackSinglePosition(filters: {
       dc_12_pct: pct(dc12Flags),
       dc_X2_draw_or_away: dcX2Flags.filter(Boolean).length,
       dc_X2_pct: pct(dcX2Flags),
+      over_1_5: over15Flags.filter(Boolean).length,
+      over_1_5_pct: pct(over15Flags),
+      under_1_5: over15Flags.filter((x) => !x).length,
+      home_over_1_5: homeOver15Flags.filter(Boolean).length,
+      home_over_1_5_pct: pct(homeOver15Flags),
+      away_over_1_5: awayOver15Flags.filter(Boolean).length,
+      away_over_1_5_pct: pct(awayOver15Flags),
       over_2_5: over25Flags.filter(Boolean).length,
       over_2_5_pct: pct(over25Flags),
       under_2_5: over25Flags.filter((x) => !x).length,
@@ -678,6 +703,9 @@ function trackSinglePosition(filters: {
       dc_1X_home_or_draw: computeStreakAndDrought(dc1XFlags),
       dc_12_home_or_away: computeStreakAndDrought(dc12Flags),
       dc_X2_draw_or_away: computeStreakAndDrought(dcX2Flags),
+      over_1_5: computeStreakAndDrought(over15Flags),
+      home_over_1_5: computeStreakAndDrought(homeOver15Flags),
+      away_over_1_5: computeStreakAndDrought(awayOver15Flags),
       over_2_5: computeStreakAndDrought(over25Flags),
       btts_gg: computeStreakAndDrought(bttsFlags),
     },
@@ -780,12 +808,18 @@ export function scanAllPositionsStreaks(filters: {
       home_win_pct: res.summary.home_win_pct,
       draw_pct: res.summary.draw_pct,
       away_win_pct: res.summary.away_win_pct,
+      over_1_5_pct: res.summary.over_1_5_pct,
+      home_over_1_5_pct: res.summary.home_over_1_5_pct,
+      away_over_1_5_pct: res.summary.away_over_1_5_pct,
       over_2_5_pct: res.summary.over_2_5_pct,
       btts_pct: res.summary.btts_pct,
       draw_drought: res.streaks.draw.currentDrought,
       draw_streak: res.streaks.draw.currentStreak,
       home_win_streak: res.streaks.home_win.currentStreak,
       away_win_streak: res.streaks.away_win.currentStreak,
+      over_1_5_streak: res.streaks.over_1_5.currentStreak,
+      home_over_1_5_streak: res.streaks.home_over_1_5.currentStreak,
+      away_over_1_5_streak: res.streaks.away_over_1_5.currentStreak,
       over_2_5_streak: res.streaks.over_2_5.currentStreak,
       under_2_5_streak: res.streaks.over_2_5.currentDrought,
       btts_streak: res.streaks.btts_gg.currentStreak,
@@ -857,8 +891,27 @@ function normalizeBacktestMarket(raw: string): string {
   if (cleaned === "1x" || cleaned === "dc 1x" || cleaned === "home or draw" || cleaned === "1x (home or draw)") return "1X";
   if (cleaned === "12" || cleaned === "dc 12" || cleaned === "home or away" || cleaned === "no draw" || cleaned === "12 (home or away)") return "12";
   if (cleaned === "x2" || cleaned === "dc x2" || cleaned === "draw or away" || cleaned === "x2 (draw or away)") return "X2";
-  if (/^(?:over|ov|o)\s*1\.5$/.test(cleaned)) return "Over 1.5";
-  if (/^(?:under|un|u)\s*1\.5$/.test(cleaned)) return "Under 1.5";
+  if (
+    /^(?:home\s*(?:over|ov|o)?\s*1\.5\s*or\s*away\s*(?:over|ov|o)?\s*1\.5|either(?:\s*team)?\s*(?:over|ov|o)?\s*1\.5|any\s*team\s*(?:over|ov|o)?\s*1\.5)$/.test(
+      cleaned,
+    )
+  ) {
+    return "Either 1.5";
+  }
+  if (/^(?:home(?:\s+team|\s+goals)?\s*(?:under|un|u)\s*1\.5|hu\s*1\.5)$/.test(cleaned)) {
+    return "Home Under 1.5";
+  }
+  if (/^(?:home(?:\s+team|\s+goals)?\s*(?:over|ov|o)?\s*1\.5|h\s*1\.5|home\s*2\+)$/.test(cleaned)) {
+    return "Home Over 1.5";
+  }
+  if (/^(?:away(?:\s+team|\s+goals)?\s*(?:under|un|u)\s*1\.5|au\s*1\.5)$/.test(cleaned)) {
+    return "Away Under 1.5";
+  }
+  if (/^(?:away(?:\s+team|\s+goals)?\s*(?:over|ov|o)?\s*1\.5|a\s*1\.5|away\s*2\+)$/.test(cleaned)) {
+    return "Away Over 1.5";
+  }
+  if (/^(?:(?:total\s+)?(?:over|ov|o)\s*1\.5|1\.5|2\+\s*goals?)$/.test(cleaned)) return "Over 1.5";
+  if (/^(?:total\s+)?(?:under|un|u)\s*1\.5$/.test(cleaned)) return "Under 1.5";
   if (/^(?:over|ov|o)(?:\s*2\.5)?$/.test(cleaned)) return "Over 2.5";
   if (/^(?:under|un|u)(?:\s*2\.5)?$/.test(cleaned)) return "Under 2.5";
   if (/^(?:over|ov|o)\s*3\.5$/.test(cleaned)) return "Over 3.5";
@@ -888,9 +941,19 @@ function evaluateBacktestMarket(normalizedMarket: string, score: string): boolea
     case "X2":
       return ag >= hg;
     case "Over 1.5":
-      return total > 1.5;
+      return total >= 2;
     case "Under 1.5":
-      return total < 1.5;
+      return total <= 1;
+    case "Home Over 1.5":
+      return hg >= 2;
+    case "Home Under 1.5":
+      return hg <= 1;
+    case "Away Over 1.5":
+      return ag >= 2;
+    case "Away Under 1.5":
+      return ag <= 1;
+    case "Either 1.5":
+      return hg >= 2 || ag >= 2;
     case "Over 2.5":
       return total > 2.5;
     case "Under 2.5":
@@ -922,6 +985,12 @@ function resolveBacktestOdd(
     if (normalizedMarket === "1X" && odds.dc_1x && odds.dc_1x > 1) return { odd: odds.dc_1x, isEstimated: false };
     if (normalizedMarket === "12" && odds.dc_12 && odds.dc_12 > 1) return { odd: odds.dc_12, isEstimated: false };
     if (normalizedMarket === "X2" && odds.dc_x2 && odds.dc_x2 > 1) return { odd: odds.dc_x2, isEstimated: false };
+    if (normalizedMarket === "Over 1.5" && odds.over && odds.over > 1 && odds.goals_line === 1.5) {
+      return { odd: odds.over, isEstimated: false };
+    }
+    if (normalizedMarket === "Under 1.5" && odds.under && odds.under > 1 && odds.goals_line === 1.5) {
+      return { odd: odds.under, isEstimated: false };
+    }
     if (normalizedMarket === "Over 2.5" && odds.over && odds.over > 1 && (!odds.goals_line || odds.goals_line === 2.5)) {
       return { odd: odds.over, isEstimated: false };
     }
@@ -939,8 +1008,13 @@ function resolveBacktestOdd(
     "1X": 1.32,
     "12": 1.28,
     X2: 1.55,
-    "Over 1.5": 1.28,
-    "Under 1.5": 3.4,
+    "Over 1.5": 1.24,
+    "Under 1.5": 3.6,
+    "Home Over 1.5": 2.1,
+    "Home Under 1.5": 1.65,
+    "Away Over 1.5": 2.65,
+    "Away Under 1.5": 1.42,
+    "Either 1.5": 1.5,
     "Over 2.5": 1.85,
     "Under 2.5": 1.85,
     "Over 3.5": 3.1,

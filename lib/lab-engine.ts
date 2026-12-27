@@ -41,6 +41,10 @@ export const LAB_MARKETS = [
   "1X",
   "12",
   "X2",
+  "Over 1.5",
+  "Under 1.5",
+  "Home Over 1.5",
+  "Away Over 1.5",
   "Over 2.5",
   "Under 2.5",
   "GG",
@@ -368,6 +372,10 @@ const DEFAULT_MARKET_ODD: Record<LabMarket, number> = {
   "1X": 1.32,
   "12": 1.28,
   X2: 1.55,
+  "Over 1.5": 1.24,
+  "Under 1.5": 3.6,
+  "Home Over 1.5": 2.1,
+  "Away Over 1.5": 2.65,
   "Over 2.5": 1.85,
   "Under 2.5": 1.85,
   GG: 1.75,
@@ -385,8 +393,10 @@ function resolveHistoricalMarketOdd(
     if (market === "1X" && odds.dc_1x && odds.dc_1x > 1) return odds.dc_1x;
     if (market === "12" && odds.dc_12 && odds.dc_12 > 1) return odds.dc_12;
     if (market === "X2" && odds.dc_x2 && odds.dc_x2 > 1) return odds.dc_x2;
-    if (market === "Over 2.5" && odds.over && odds.over > 1) return odds.over;
-    if (market === "Under 2.5" && odds.under && odds.under > 1) return odds.under;
+    if (market === "Over 1.5" && odds.over && odds.over > 1 && odds.goals_line === 1.5) return odds.over;
+    if (market === "Under 1.5" && odds.under && odds.under > 1 && odds.goals_line === 1.5) return odds.under;
+    if (market === "Over 2.5" && odds.over && odds.over > 1 && (!odds.goals_line || odds.goals_line === 2.5)) return odds.over;
+    if (market === "Under 2.5" && odds.under && odds.under > 1 && (!odds.goals_line || odds.goals_line === 2.5)) return odds.under;
     if (market === "GG" && odds.gg && odds.gg > 1) return odds.gg;
     if (market === "NG" && odds.ng && odds.ng > 1) return odds.ng;
   }
@@ -429,6 +439,10 @@ const MARKET_SLUG: Record<LabMarket, string> = {
   "1X": "dc1x",
   "12": "dc12",
   X2: "dcx2",
+  "Over 1.5": "ov15",
+  "Under 1.5": "un15",
+  "Home Over 1.5": "h15",
+  "Away Over 1.5": "a15",
   "Over 2.5": "ov25",
   "Under 2.5": "un25",
   GG: "gg",
@@ -442,6 +456,10 @@ const MARKET_BASELINE_PCT: Record<LabMarket, number> = {
   "1X": 69,
   "12": 73,
   X2: 58,
+  "Over 1.5": 75,
+  "Under 1.5": 25,
+  "Home Over 1.5": 44,
+  "Away Over 1.5": 35,
   "Over 2.5": 50,
   "Under 2.5": 50,
   GG: 52,
@@ -618,6 +636,14 @@ export function evaluateMarketOutcome(
       return hg !== ag ? "WON" : "LOST";
     case "X2":
       return ag >= hg ? "WON" : "LOST";
+    case "Over 1.5":
+      return total >= 2 ? "WON" : "LOST";
+    case "Under 1.5":
+      return total <= 1 ? "WON" : "LOST";
+    case "Home Over 1.5":
+      return hg >= 2 ? "WON" : "LOST";
+    case "Away Over 1.5":
+      return ag >= 2 ? "WON" : "LOST";
     case "Over 2.5":
       return total > 2.5 ? "WON" : "LOST";
     case "Under 2.5":
@@ -1319,8 +1345,10 @@ function resolveLiveLegOdd(
     if (market === "1X" && o.dc_1x && o.dc_1x > 1) return { odd: o.dc_1x, isReal: true };
     if (market === "12" && o.dc_12 && o.dc_12 > 1) return { odd: o.dc_12, isReal: true };
     if (market === "X2" && o.dc_x2 && o.dc_x2 > 1) return { odd: o.dc_x2, isReal: true };
-    if (market === "Over 2.5" && o.over && o.over > 1) return { odd: o.over, isReal: true };
-    if (market === "Under 2.5" && o.under && o.under > 1) return { odd: o.under, isReal: true };
+    if (market === "Over 1.5" && o.over && o.over > 1 && o.goals_line === 1.5) return { odd: o.over, isReal: true };
+    if (market === "Under 1.5" && o.under && o.under > 1 && o.goals_line === 1.5) return { odd: o.under, isReal: true };
+    if (market === "Over 2.5" && o.over && o.over > 1 && (!o.goals_line || o.goals_line === 2.5)) return { odd: o.over, isReal: true };
+    if (market === "Under 2.5" && o.under && o.under > 1 && (!o.goals_line || o.goals_line === 2.5)) return { odd: o.under, isReal: true };
     if (market === "GG" && o.gg && o.gg > 1) return { odd: o.gg, isReal: true };
     if (market === "NG" && o.ng && o.ng > 1) return { odd: o.ng, isReal: true };
   }
@@ -1619,10 +1647,27 @@ export function parseLabSpec(spec: string): ParsedLabSpec {
   }
 
   let market: LabMarket | null = null;
+  let matchedBare15Market = false;
   if (/\b(1x|dc\s*1x|home\s*or\s*draw)\b/.test(lower)) market = "1X";
   else if (/\b(12|dc\s*12|home\s*or\s*away|no\s*draw)\b/.test(lower)) market = "12";
   else if (/\b(x2|dc\s*x2|draw\s*or\s*away)\b/.test(lower)) market = "X2";
-  else if (/\b(over\s*2\.?5|ov\s*2\.?5|o2\.?5|over)\b/.test(lower)) market = "Over 2.5";
+  else if (/\b(home\s*(?:team\s*)?(?:over|ov|o)?\s*1\.5|h\s*1\.5|home\s*2\+)\b/.test(lower)) {
+    market = "Home Over 1.5";
+  } else if (/\b(away\s*(?:team\s*)?(?:over|ov|o)?\s*1\.5|a\s*1\.5|away\s*2\+)\b/.test(lower)) {
+    market = "Away Over 1.5";
+  } else if (/\b(under\s*1\.5|un\s*1\.5|u\s*1\.5)\b/.test(lower)) {
+    market = "Under 1.5";
+  } else if (/\b(over\s*1\.5|ov\s*1\.5|o\s*1\.5)\b/.test(lower)) {
+    market = "Over 1.5";
+  } else if (
+    /(?:^|[\s,;])1\.5(?=$|[\s,;])/.test(lower) &&
+    !/\b(?:min[\s_-]*odd(?:s)?|minodd|min|odd(?:s)?)\s*(?:>=|=|:)?\s*1\.5\b/.test(lower) &&
+    !/(?:@|>=?)\s*1\.5\b/.test(lower) &&
+    !/\b1\.5\s*odd(?:s)?\b/.test(lower)
+  ) {
+    market = "Over 1.5";
+    matchedBare15Market = true;
+  } else if (/\b(over\s*2\.?5|ov\s*2\.?5|o2\.?5|over)\b/.test(lower)) market = "Over 2.5";
   else if (/\b(under\s*2\.?5|un\s*2\.?5|u2\.?5|under)\b/.test(lower)) market = "Under 2.5";
   else if (/\b(gg|btts\s*yes|btts)\b/.test(lower)) market = "GG";
   else if (/\b(ng|btts\s*no|no\s*goal)\b/.test(lower)) market = "NG";
@@ -1635,11 +1680,12 @@ export function parseLabSpec(spec: string): ParsedLabSpec {
   else if (/\b(mid[\s_-]*week|3d|3\s*days?)\b/.test(lower)) timeframe = "mid_week";
   else if (/\b(all[\s_-]*7d|7d|7\s*days?|weekly|week)\b/.test(lower)) timeframe = "all_7d";
 
-  // Extract optional minimum odd target without colliding with "over 2.5", "under 2.5", "pos 2", "12", "3d", "7d"
+  // Extract optional minimum odd target without colliding with "over 1.5", "home 1.5", "over 2.5", "pos 2", "12", "3d", "7d"
   let minOdd: number | null = null;
-  const explicitOddMatch = lower.match(
-    /(?:\b(?:min[\s_-]*odd(?:s)?|minodd|min|odd(?:s)?)\s*(?:>=|=|:)?\s*|@\s*|>=?\s*)(\d+(?:\.\d+)?)\b/,
-  );
+  const explicitOddMatch =
+    lower.match(
+      /(?:\b(?:min[\s_-]*odd(?:s)?|minodd|min|odd(?:s)?)\s*(?:>=|=|:)?\s*|@\s*|>=?\s*)(\d+(?:\.\d+)?)\b/,
+    ) ?? lower.match(/\b(\d+(?:\.\d+)?)\s*odd(?:s)?\b/);
   if (explicitOddMatch) {
     const val = Number(explicitOddMatch[1]);
     if (Number.isFinite(val) && val >= 1.05 && val <= 500) {
@@ -1647,13 +1693,20 @@ export function parseLabSpec(spec: string): ParsedLabSpec {
     }
   } else {
     // Strip known non-odd tokens before checking for a standalone number like "/lab 2.5" or "/lab 3.5"
-    const cleanedForOdd = lower
+    let cleanedForOdd = lower
+      .replace(/\b(?:home|away)\s*(?:team\s*)?(?:over|under|ov|un|o|u)?\s*1\.5\b/g, " ")
+      .replace(/\b[ha]\s*1\.5\b/g, " ")
+      .replace(/\b(?:home|away)\s*2\+/g, " ")
+      .replace(/\b(?:over|under|ov|un|o|u)\s*1\.5\b/g, " ")
       .replace(/\b(?:over|under|ov|un|o|u)\s*2\.?5\b/g, " ")
       .replace(/\b(?:pos(?:ition)?|slot)\s*#?\s*(?:10|[1-9])\b/g, " ")
       .replace(/#(?:10|[1-9])\b/g, " ")
       .replace(/\b(?:1x|x2|dc\s*12|dc\s*1x|dc\s*x2)\b/g, " ")
       .replace(/\b(?:1d|3d|7d|3\s*days?|7\s*days?)\b/g, " ")
       .replace(/\b12\b/g, " ");
+    if (matchedBare15Market) {
+      cleanedForOdd = cleanedForOdd.replace(/(?:^|[\s,;])1\.5(?=$|[\s,;])/g, " ");
+    }
     const bareNum = cleanedForOdd.match(/\b(\d+(?:\.\d+)?)\b/);
     if (bareNum) {
       const val = Number(bareNum[1]);

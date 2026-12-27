@@ -383,9 +383,122 @@ export function normalizeMarketPick(rawPick: string): NormalizedMarketPick | nul
     };
   }
 
+  // Home Team Over/Under (marketId: 19) - check before generic Over/Under and 1X2
+  const homeOverMatch = cleaned.match(
+    /^(?:home(?:\s+team)?(?:\s+(?:total|goals?))?|h)\s*(?:o\/u\s*)?(?:over|ov|o)\s*(\d+(?:\.\d+)?)(?:\s*goals?)?$/,
+  );
+  if (homeOverMatch) {
+    const line = homeOverMatch[1];
+    return {
+      marketId: "19",
+      outcomeId: "12",
+      specifier: `total=${line}`,
+      marketLabel: `Home Team Over/Under ${line}: Over ${line}`,
+      pickLabel: `Home Over ${line}`,
+    };
+  }
+  const homeBareLineMatch = cleaned.match(
+    /^(?:home(?:\s+team)?(?:\s+(?:total|goals?))?|h)\s*(\d+\.\d+)(?:\s*goals?)?$/,
+  );
+  if (homeBareLineMatch) {
+    const line = homeBareLineMatch[1];
+    return {
+      marketId: "19",
+      outcomeId: "12",
+      specifier: `total=${line}`,
+      marketLabel: `Home Team Over/Under ${line}: Over ${line}`,
+      pickLabel: `Home Over ${line}`,
+    };
+  }
+  if (/^(?:home(?:\s+team)?|h)\s*(?:2\+|two)(?:\s*goals?)?$/.test(cleaned)) {
+    return {
+      marketId: "19",
+      outcomeId: "12",
+      specifier: "total=1.5",
+      marketLabel: "Home Team Over/Under 1.5: Over 1.5",
+      pickLabel: "Home Over 1.5",
+    };
+  }
+  const homeUnderMatch = cleaned.match(
+    /^(?:home(?:\s+team)?(?:\s+(?:total|goals?))?|h)\s*(?:o\/u\s*)?(?:under|un|u)\s*(\d+(?:\.\d+)?)(?:\s*goals?)?$/,
+  );
+  if (homeUnderMatch) {
+    const line = homeUnderMatch[1];
+    return {
+      marketId: "19",
+      outcomeId: "13",
+      specifier: `total=${line}`,
+      marketLabel: `Home Team Over/Under ${line}: Under ${line}`,
+      pickLabel: `Home Under ${line}`,
+    };
+  }
+
+  // Away Team Over/Under (marketId: 20) - check before generic Over/Under and 1X2
+  const awayOverMatch = cleaned.match(
+    /^(?:away(?:\s+team)?(?:\s+(?:total|goals?))?|a)\s*(?:o\/u\s*)?(?:over|ov|o)\s*(\d+(?:\.\d+)?)(?:\s*goals?)?$/,
+  );
+  if (awayOverMatch) {
+    const line = awayOverMatch[1];
+    return {
+      marketId: "20",
+      outcomeId: "12",
+      specifier: `total=${line}`,
+      marketLabel: `Away Team Over/Under ${line}: Over ${line}`,
+      pickLabel: `Away Over ${line}`,
+    };
+  }
+  const awayBareLineMatch = cleaned.match(
+    /^(?:away(?:\s+team)?(?:\s+(?:total|goals?))?|a)\s*(\d+\.\d+)(?:\s*goals?)?$/,
+  );
+  if (awayBareLineMatch) {
+    const line = awayBareLineMatch[1];
+    return {
+      marketId: "20",
+      outcomeId: "12",
+      specifier: `total=${line}`,
+      marketLabel: `Away Team Over/Under ${line}: Over ${line}`,
+      pickLabel: `Away Over ${line}`,
+    };
+  }
+  if (/^(?:away(?:\s+team)?|a)\s*(?:2\+|two)(?:\s*goals?)?$/.test(cleaned)) {
+    return {
+      marketId: "20",
+      outcomeId: "12",
+      specifier: "total=1.5",
+      marketLabel: "Away Team Over/Under 1.5: Over 1.5",
+      pickLabel: "Away Over 1.5",
+    };
+  }
+  const awayUnderMatch = cleaned.match(
+    /^(?:away(?:\s+team)?(?:\s+(?:total|goals?))?|a)\s*(?:o\/u\s*)?(?:under|un|u)\s*(\d+(?:\.\d+)?)(?:\s*goals?)?$/,
+  );
+  if (awayUnderMatch) {
+    const line = awayUnderMatch[1];
+    return {
+      marketId: "20",
+      outcomeId: "13",
+      specifier: `total=${line}`,
+      marketLabel: `Away Team Over/Under ${line}: Under ${line}`,
+      pickLabel: `Away Under ${line}`,
+    };
+  }
+
   // Over/Under (marketId: 18)
+  if (
+    /^1\.5(?:\s*goals?)?$/.test(cleaned) ||
+    /^(?:2\+|two)(?:\s+(?:match|total))?(?:\s*goals?)?$/.test(cleaned)
+  ) {
+    return {
+      marketId: "18",
+      outcomeId: "12",
+      specifier: "total=1.5",
+      marketLabel: "Over/Under 1.5: Over 1.5",
+      pickLabel: "Over 1.5",
+    };
+  }
+
   const overMatch = cleaned.match(
-    /^(?:o\/u\s*)?(?:over|ov|o)\s*(\d+(?:\.\d+)?)?(?:\s*goals?)?$/,
+    /^(?:(?:match|total|match total)\s+)?(?:o\/u\s*)?(?:over|ov|o)\s*(\d+(?:\.\d+)?)?(?:\s*goals?)?$/,
   );
   if (overMatch) {
     const line = overMatch[1] || "2.5";
@@ -399,7 +512,7 @@ export function normalizeMarketPick(rawPick: string): NormalizedMarketPick | nul
   }
 
   const underMatch = cleaned.match(
-    /^(?:o\/u\s*)?(?:under|un|u)\s*(\d+(?:\.\d+)?)?(?:\s*goals?)?$/,
+    /^(?:(?:match|total|match total)\s+)?(?:o\/u\s*)?(?:under|un|u)\s*(\d+(?:\.\d+)?)?(?:\s*goals?)?$/,
   );
   if (underMatch) {
     const line = underMatch[1] || "2.5";
@@ -797,21 +910,26 @@ async function fetchSingleEventMarkets(
   isLive: boolean,
   region: SportyRegion,
 ): Promise<RawSportyMarket[]> {
-  const productId = isLive ? 1 : 3;
-  const url = `https://www.sportybet.com/api/${region}/factsCenter/event?eventId=${encodeURIComponent(eventId)}&productId=${productId}&_t=${Date.now()}`;
-  try {
-    const res = await fetch(url, {
-      headers: buildSportyHeaders(region, false),
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!res.ok) return [];
-    const json = (await res.json()) as {
-      data?: { markets?: RawSportyMarket[] };
-    };
-    return Array.isArray(json?.data?.markets) ? json.data.markets : [];
-  } catch {
-    return [];
+  const productIds = isLive ? [1, 3] : [3, 1];
+  for (const productId of productIds) {
+    const url = `https://www.sportybet.com/api/${region}/factsCenter/event?eventId=${encodeURIComponent(eventId)}&productId=${productId}&_t=${Date.now()}`;
+    try {
+      const res = await fetch(url, {
+        headers: buildSportyHeaders(region, false),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        data?: { markets?: RawSportyMarket[] };
+      };
+      if (Array.isArray(json?.data?.markets) && json.data.markets.length > 0) {
+        return json.data.markets;
+      }
+    } catch {
+      // Try fallback productId if match transitioned between upcoming and live
+    }
   }
+  return [];
 }
 
 function findActiveOutcome(
@@ -996,7 +1114,7 @@ export async function bookVFootballSelections(
     if (!normalizedPick) {
       return {
         ok: false,
-        error: `Unsupported market or pick "${sel.pick}" on selection #${i + 1}. Supported picks: Home (1), Draw (X), Away (2), 1X (Home or Draw), 12 (Home or Away), X2 (Draw or Away), Over/Under (e.g. Over 2.5, Under 2.5), GG (BTTS Yes), NG (BTTS No), and 1st Half 1X2.`,
+        error: `Unsupported market or pick "${sel.pick}" on selection #${i + 1}. Supported picks: Home (1), Draw (X), Away (2), 1X (Home or Draw), 12 (Home or Away), X2 (Draw or Away), Over/Under (e.g. Over 1.5, Under 1.5, Over 2.5, Under 2.5), Home Team Over/Under (e.g. Home Over 1.5, Home Under 1.5), Away Team Over/Under (e.g. Away Over 1.5, Away Under 1.5), GG (BTTS Yes), NG (BTTS No), and 1st Half 1X2.`,
       };
     }
 

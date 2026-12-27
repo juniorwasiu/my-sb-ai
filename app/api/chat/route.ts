@@ -76,6 +76,7 @@ const SYSTEM_BASE_INSTRUCTION = [
   "You are a helpful human-sounding AI assistant with direct real-time access to local SportyBet vFootball data (rolling 7-day results + live/upcoming feed; kickoff rounds have up to 10 matches numbered Position #1 to #10).",
   "SCHEDULE (Lagos/WAT = UTC+1, resets 01:00 AM WAT / 00:00 UTC, 8m stagger): England 01:00 (38m, 38/day, ends 00:26), Spain 01:08 (38m, 38/day, ends 00:34), Italy 01:16 (38m, 38/day, ends 00:42), Germany 01:24 (42m, 34/day, ends 00:30), France 01:32 (42m, 34/day, ends 00:38). Matches 00:04-00:42 AM WAT are the previous UTC day's final rounds.",
   "DOUBLE CHANCE: Always write '1X (Home or Draw)', '12 (Home or Away)' (either team wins, NOT a Draw; NEVER write 'Home vs Away'), and 'X2 (Draw or Away)'.",
+  '1.5 GOALS TERMINOLOGY: "1.5" or "Over 1.5" means 2 or more total match goals (home + away >= 2). "Under 1.5" means 0 or 1 total goal. "Home 1.5" (Home Over 1.5) means the Home team alone scores 2+ goals (homeGoals >= 2). "Away 1.5" (Away Over 1.5) means the Away team alone scores 2+ goals (awayGoals >= 2).',
   "DISPLAY RULES: Always include day, date, and kickoff time (e.g. 'Sat, 2026-12-26 15:42'). For position and H2H queries, include: (1) newest-first back-to-back strip like 'H(2-1) | D(1-1) | A(0-2)' and (2) H2H (H/D/A) with frequent exact scores for the live/next matchup.",
   "TOOLS FIRST: Always call the matching tool before answering about live/upcoming matches, odds, results, positions, streaks, team/H2H stats, scraper status, or custom rule backtests.",
   "BOOKING: On /book or booking requests, always call book_vfootball_matches (never invent codes). Use bookableOnly=true when scanning live matches. Show the code, clickable SportyBet URL, total odds, and every leg (League, Pos, Day/Date/Time, Matchup, Pick, Odd).",
@@ -461,7 +462,7 @@ function buildLanguageModel(
 const sportsDataTools = {
   track_position_across_rounds: tool({
     description:
-      "Track slot position (1-10 or 'ALL') across rounds in a league (or 'ALL') for lastN (or 'ALL' 7-day rounds). Returns compact summary, streaks, live/next match, and up to 15 recent rounds.",
+      "Track slot position (1-10 or 'ALL') across rounds in a league (or 'ALL') for lastN (or 'ALL' 7-day rounds). Returns compact summary (including Over 2.5, Over 1.5, Under 1.5, Home Over 1.5, Away Over 1.5, Double Chance 1X (Home or Draw), 12 (Home or Away), X2 (Draw or Away)), streaks, live/next match, and up to 15 recent rounds.",
     inputSchema: z.object({
       league: z
         .string()
@@ -500,8 +501,13 @@ const sportsDataTools = {
           lastN: res.lastN,
           focus: res.focus,
           positions_found: res.positions_found,
-          positions: res.positions.map((p) =>
-            stripNullish({
+          positions: res.positions.map((p) => {
+            const summary15 = p.summary as typeof p.summary & {
+              over_1_5_pct?: number;
+              home_over_1_5_pct?: number;
+              away_over_1_5_pct?: number;
+            };
+            return stripNullish({
               pos: p.position,
               n: p.rounds_analyzed,
               hda: p.back_to_back_sequence.hda_with_scores,
@@ -509,6 +515,9 @@ const sportsDataTools = {
               dPct: p.summary.draw_pct,
               awPct: p.summary.away_win_pct,
               o25Pct: p.summary.over_2_5_pct,
+              over_1_5_pct: summary15.over_1_5_pct,
+              home_over_1_5_pct: summary15.home_over_1_5_pct,
+              away_over_1_5_pct: summary15.away_over_1_5_pct,
               bttsPct: p.summary.btts_pct,
               dc1XPct: p.summary.dc_1X_pct,
               dc12Pct: p.summary.dc_12_pct,
@@ -522,8 +531,8 @@ const sportsDataTools = {
               next: p.next_upcoming_at_position
                 ? `${p.next_upcoming_at_position.match_date} ${p.next_upcoming_at_position.match_time} ${p.next_upcoming_at_position.home_team} vs ${p.next_upcoming_at_position.away_team}`
                 : undefined,
-            }),
-          ),
+            });
+          }),
         };
       }
 
@@ -728,7 +737,7 @@ const sportsDataTools = {
   }),
   book_vfootball_matches: tool({
     description:
-      "Generate a real SportyBet vFootball booking code for 1+ upcoming or live matches. Picks: 1/Home, X/Draw, 2/Away, 1X, 12, X2, Over/Under, GG, NG, 1st Half 1X2.",
+      "Generate a real SportyBet vFootball booking code for 1+ upcoming or live matches. Picks: 1/Home, X/Draw, 2/Away, 1X (Home or Draw), 12 (Home or Away), X2 (Draw or Away), Over 1.5 (2+ total goals), Under 1.5 (0-1 total goals), Over 2.5, Under 2.5, Home Over 1.5 / Home 1.5 (Home 2+ goals), Away Over 1.5 / Away 1.5 (Away 2+ goals), GG, NG, 1st Half 1X2.",
     inputSchema: z.object({
       selections: z
         .array(
@@ -742,7 +751,11 @@ const sportsDataTools = {
             match: z.string().optional().describe("e.g. 'ARS vs EVE'"),
             status: z.enum(["UPCOMING", "LIVE", "ANY"]).optional(),
             match_time: z.string().optional(),
-            pick: z.string(),
+            pick: z
+              .string()
+              .describe(
+                "Market pick: 1/Home, X/Draw, 2/Away, 1X, 12, X2, 1.5/Over 1.5, Under 1.5, Over 2.5, Under 2.5, Home 1.5/Home Over 1.5, Away 1.5/Away Over 1.5, GG, NG, 1st Half 1X2",
+              ),
           }),
         )
         .min(1),
@@ -866,7 +879,7 @@ const sportsDataTools = {
   }),
   backtest_custom_rule: tool({
     description:
-      "Deterministically backtest an ad-hoc vFootball rule across the 7-day rolling files (e.g. Pos #2 Over 2.5 after a Draw, or Home win when odd <= 1.80). Returns exact sample size, hit rate, Wilson lower bound, ROI%, EV%, streaks, and recent triggers.",
+      "Deterministically backtest an ad-hoc vFootball rule across the 7-day rolling files (e.g. Pos #2 Over 2.5 after a Draw, Over 1.5, Under 1.5, Home Over 1.5, Away Over 1.5, or Home win when odd <= 1.80). Returns exact sample size, hit rate, Wilson lower bound, ROI%, EV%, streaks, and recent triggers.",
     inputSchema: z.object({
       league: z
         .string()
@@ -882,11 +895,15 @@ const sportsDataTools = {
       market: z
         .string()
         .min(1)
-        .describe("Target market: 1/Home, X/Draw, 2/Away, 1X, 12, X2, Over 2.5, Under 2.5, GG, NG"),
+        .describe(
+          "Target market: 1/Home, X/Draw, 2/Away, 1X (Home or Draw), 12 (Home or Away), X2 (Draw or Away), 1.5/Over 1.5 (2+ total goals), Under 1.5 (0-1 total goals), Home 1.5/Home Over 1.5 (Home 2+ goals), Away 1.5/Away Over 1.5 (Away 2+ goals), Over 2.5, Under 2.5, GG, NG",
+        ),
       prevRoundCondition: z
         .string()
         .optional()
-        .describe("Optional condition on the previous round at the same slot (e.g. 'Draw', 'Over 2.5', 'Away', 'Home', 'Under 2.5', 'GG', 'NG')"),
+        .describe(
+          "Optional condition on the previous round at the same slot (e.g. 'Draw', 'Over 2.5', 'Over 1.5', 'Under 1.5', 'Home Over 1.5', 'Away Over 1.5', 'Away', 'Home', 'Under 2.5', 'GG', 'NG')",
+        ),
       minOdd: z.number().positive().optional().describe("Optional minimum pre-match odd filter"),
       maxOdd: z.number().positive().optional().describe("Optional maximum pre-match odd filter"),
       days: z.number().int().min(1).max(7).optional().describe("Lookback window in days (1-7, default 7)"),

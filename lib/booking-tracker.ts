@@ -301,20 +301,96 @@ function evaluateFromGoals(
     return ag >= hg ? "WON" : "LOST";
   }
 
-  // Over / Under (supports 0.5, 1.5, 2.5, 3.5, 4.5, etc.)
-  const overMatch = cleaned.match(/\b(?:over|ov|o)\s*(\d+(?:\.\d+)?)\b/);
+  // Strip "over/under X.5:" headers so "Home Team Over/Under 1.5: Under 1.5" does not match "over"
+  const text = cleaned
+    .replace(/\bover\s*\/\s*under(?:\s*\d+(?:\.\d+)?)?\s*:?\s*/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  // Home Team Over / Under (MUST check before generic match total Over / Under)
+  const homeUnderMatch = text.match(
+    /(?:^|\s)(?:home(?:\s+team)?(?:\s+(?:total|goals?))?|h)\s*(?:under|un|u)\s*(\d+(?:\.\d+)?)(?:\s*goals?)?(?:$|\s)/,
+  );
+  if (homeUnderMatch) {
+    const line = Number.parseFloat(homeUnderMatch[1]);
+    if (Number.isFinite(line)) {
+      return hg < line ? "WON" : "LOST";
+    }
+  }
+  const homeOverMatch = text.match(
+    /(?:^|\s)(?:home(?:\s+team)?(?:\s+(?:total|goals?))?|h)\s*(?:over|ov|o)\s*(\d+(?:\.\d+)?)(?:\s*goals?)?(?:$|\s)/,
+  );
+  if (homeOverMatch) {
+    const line = Number.parseFloat(homeOverMatch[1]);
+    if (Number.isFinite(line)) {
+      return hg > line ? "WON" : "LOST";
+    }
+  }
+  const homeBareMatch = text.match(
+    /(?:^|\s)(?:home(?:\s+team)?(?:\s+(?:total|goals?))?|h)\s*(\d+\.\d+)(?:\s*goals?)?(?:$|\s)/,
+  );
+  if (homeBareMatch) {
+    const line = Number.parseFloat(homeBareMatch[1]);
+    if (Number.isFinite(line)) {
+      return hg > line ? "WON" : "LOST";
+    }
+  }
+  if (/(?:^|\s)(?:home(?:\s+team)?|h)\s*(?:2\+|two)(?:\s*goals?)?(?:$|\s)/.test(text)) {
+    return hg >= 2 ? "WON" : "LOST";
+  }
+
+  // Away Team Over / Under (MUST check before generic match total Over / Under)
+  const awayUnderMatch = text.match(
+    /(?:^|\s)(?:away(?:\s+team)?(?:\s+(?:total|goals?))?|a)\s*(?:under|un|u)\s*(\d+(?:\.\d+)?)(?:\s*goals?)?(?:$|\s)/,
+  );
+  if (awayUnderMatch) {
+    const line = Number.parseFloat(awayUnderMatch[1]);
+    if (Number.isFinite(line)) {
+      return ag < line ? "WON" : "LOST";
+    }
+  }
+  const awayOverMatch = text.match(
+    /(?:^|\s)(?:away(?:\s+team)?(?:\s+(?:total|goals?))?|a)\s*(?:over|ov|o)\s*(\d+(?:\.\d+)?)(?:\s*goals?)?(?:$|\s)/,
+  );
+  if (awayOverMatch) {
+    const line = Number.parseFloat(awayOverMatch[1]);
+    if (Number.isFinite(line)) {
+      return ag > line ? "WON" : "LOST";
+    }
+  }
+  const awayBareMatch = text.match(
+    /(?:^|\s)(?:away(?:\s+team)?(?:\s+(?:total|goals?))?|a)\s*(\d+\.\d+)(?:\s*goals?)?(?:$|\s)/,
+  );
+  if (awayBareMatch) {
+    const line = Number.parseFloat(awayBareMatch[1]);
+    if (Number.isFinite(line)) {
+      return ag > line ? "WON" : "LOST";
+    }
+  }
+  if (/(?:^|\s)(?:away(?:\s+team)?|a)\s*(?:2\+|two)(?:\s*goals?)?(?:$|\s)/.test(text)) {
+    return ag >= 2 ? "WON" : "LOST";
+  }
+
+  // Match Total Over / Under (supports 0.5, 1.5, 2.5, 3.5, 4.5, etc.)
+  const overMatch = text.match(/\b(?:over|ov|o)\s*(\d+(?:\.\d+)?)\b/);
   if (overMatch) {
     const line = Number.parseFloat(overMatch[1]);
     if (Number.isFinite(line)) {
       return total > line ? "WON" : "LOST";
     }
   }
-  const underMatch = cleaned.match(/\b(?:under|un|u)\s*(\d+(?:\.\d+)?)\b/);
+  const underMatch = text.match(/\b(?:under|un|u)\s*(\d+(?:\.\d+)?)\b/);
   if (underMatch) {
     const line = Number.parseFloat(underMatch[1]);
     if (Number.isFinite(line)) {
       return total < line ? "WON" : "LOST";
     }
+  }
+  if (
+    /^1\.5(?:\s*goals?)?$/.test(text) ||
+    /^(?:2\+|two)(?:\s+(?:match|total))?(?:\s*goals?)?$/.test(text)
+  ) {
+    return total >= 2 ? "WON" : "LOST";
   }
 
   // GG / BTTS Yes & NG / BTTS No
@@ -412,9 +488,23 @@ export function evaluatePickOutcome(
   const ftGoals = parseScoreGoals(score);
   if (!ftGoals) return null;
 
-  const fromPick = evaluateFromGoals(normalizeOutcomeText(pick), ftGoals[0], ftGoals[1]);
+  const normPick = normalizeOutcomeText(pick);
+  const normMarket = normalizeOutcomeText(market);
+  const marketHasTeamScope = /\b(?:home|away)\s+team\b/.test(normMarket);
+  const pickHasTeamScope = /\b(?:home|away)\b/.test(normPick) || /^[ha]\s*(?:over|ov|o|under|un|u|\d+\.\d+|2\+)/.test(normPick);
+
+  if (marketHasTeamScope && !pickHasTeamScope) {
+    const fromCombined = evaluateFromGoals(
+      normalizeOutcomeText(`${market} ${pick}`),
+      ftGoals[0],
+      ftGoals[1],
+    );
+    if (fromCombined) return fromCombined;
+  }
+
+  const fromPick = evaluateFromGoals(normPick, ftGoals[0], ftGoals[1]);
   if (fromPick) return fromPick;
-  return evaluateFromGoals(normalizeOutcomeText(market), ftGoals[0], ftGoals[1]);
+  return evaluateFromGoals(normMarket, ftGoals[0], ftGoals[1]);
 }
 
 function extractDateAndTime(kickoff: string): { date: string | null; time: string | null } {

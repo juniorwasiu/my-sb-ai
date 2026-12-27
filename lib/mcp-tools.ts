@@ -347,8 +347,13 @@ function formatCompactPositionTrack(
       lastN: res.lastN,
       focus: res.focus,
       positions_found: res.positions_found,
-      positions: res.positions.map((p) =>
-        stripNullish({
+      positions: res.positions.map((p) => {
+        const summary15 = p.summary as typeof p.summary & {
+          over_1_5_pct?: number;
+          home_over_1_5_pct?: number;
+          away_over_1_5_pct?: number;
+        };
+        return stripNullish({
           pos: p.position,
           n: p.rounds_analyzed,
           hda: p.back_to_back_sequence.hda_with_scores,
@@ -356,6 +361,9 @@ function formatCompactPositionTrack(
           dPct: p.summary.draw_pct,
           awPct: p.summary.away_win_pct,
           o25Pct: p.summary.over_2_5_pct,
+          over_1_5_pct: summary15.over_1_5_pct,
+          home_over_1_5_pct: summary15.home_over_1_5_pct,
+          away_over_1_5_pct: summary15.away_over_1_5_pct,
           bttsPct: p.summary.btts_pct,
           dc1XPct: p.summary.dc_1X_pct,
           dc12Pct: p.summary.dc_12_pct,
@@ -369,8 +377,8 @@ function formatCompactPositionTrack(
           next: p.next_upcoming_at_position
             ? `${p.next_upcoming_at_position.match_date} ${p.next_upcoming_at_position.match_time} ${p.next_upcoming_at_position.home_team} vs ${p.next_upcoming_at_position.away_team}`
             : undefined,
-        }),
-      ),
+        });
+      }),
     };
   }
 
@@ -648,7 +656,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "track_position_across_rounds",
     description:
-      "Track a round slot position (1 to 10 or 'ALL') across consecutive rounds in a league (or 'ALL') for lastN (or 'ALL' 7-day rounds). Returns compact percentages, Double Chance (1X (Home or Draw), 12 (Home or Away), X2 (Draw or Away)), streaks, droughts, live/next match, and up to 15 recent rounds.",
+      "Track a round slot position (1 to 10 or 'ALL') across consecutive rounds in a league (or 'ALL') for lastN (or 'ALL' 7-day rounds). Returns compact percentages (including over_1_5_pct for 1.5 / Over 1.5 = 2+ total goals, home_over_1_5_pct for Home 1.5 / Home Over 1.5 = Home 2+ goals, away_over_1_5_pct for Away 1.5 / Away Over 1.5 = Away 2+ goals, Over 2.5, BTTS), Double Chance (1X (Home or Draw), 12 (Home or Away), X2 (Draw or Away)), streaks, droughts, live/next match, and up to 15 recent rounds.",
     inputSchema: {
       type: "object",
       properties: {
@@ -792,14 +800,14 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "backtest_custom_rule",
     description:
-      "Deterministically backtest an ad-hoc vFootball rule across the rolling 7-day files. Returns exact sample size, hit rate, Wilson lower bound, ROI%, EV%, streaks, and recent triggers.",
+      "Deterministically backtest an ad-hoc vFootball rule across the rolling 7-day files, including 1.5 (Over 1.5 = 2+ total goals), Under 1.5 (0-1 total goals), Home 1.5 (Home Over 1.5 = Home 2+ goals), and Away 1.5 (Away Over 1.5 = Away 2+ goals). Returns exact sample size, hit rate, Wilson lower bound, ROI%, EV%, streaks, and recent triggers.",
     inputSchema: {
       type: "object",
       properties: {
         market: {
           type: "string",
           description:
-            "Target market: 1/Home, X/Draw, 2/Away, 1X, 12, X2, Over 2.5, Under 2.5, GG, NG.",
+            "Target market: 1/Home, X/Draw, 2/Away, 1X (Home or Draw), 12 (Home or Away), X2 (Draw or Away), 1.5/Over 1.5 (2+ total goals), Under 1.5 (0-1 total goals), Home 1.5/Home Over 1.5 (Home 2+ goals), Away 1.5/Away Over 1.5 (Away 2+ goals), Over 2.5, Under 2.5, GG, NG.",
         },
         league: {
           type: "string",
@@ -814,7 +822,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         prevRoundCondition: {
           type: "string",
           description:
-            "Optional condition on the previous round at the same slot (e.g. Draw, Over 2.5, Away, Home, Under 2.5, GG, NG).",
+            "Optional condition on the previous round at the same slot (e.g. Draw, Over 2.5, Over 1.5, Under 1.5, Home Over 1.5, Away Over 1.5, Away, Home, Under 2.5, GG, NG).",
         },
         minOdd: {
           type: "number",
@@ -878,7 +886,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "book_vfootball_matches",
     description:
-      "Generate a real SportyBet vFootball booking code for 1 or more upcoming/live matches and record it in the booking tracker with source 'mcp'. Supported markets: 1/Home, X/Draw, 2/Away, 1X (Home or Draw), 12 (Home or Away), X2 (Draw or Away), Over/Under, GG, NG, 1st Half 1X2.",
+      "Generate a real SportyBet vFootball booking code for 1 or more upcoming/live matches and record it in the booking tracker with source 'mcp'. Supported markets: 1/Home, X/Draw, 2/Away, 1X (Home or Draw), 12 (Home or Away), X2 (Draw or Away), 1.5 / Over 1.5 (2+ total goals), Under 1.5 (0-1 total goals), Home 1.5 / Home Over 1.5 (Home 2+ goals), Away 1.5 / Away Over 1.5 (Away 2+ goals), Over 2.5, Under 2.5, GG, NG, 1st Half 1X2.",
     inputSchema: {
       type: "object",
       properties: {
@@ -904,7 +912,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
               market: {
                 type: "string",
                 description:
-                  "Market pick, e.g. '1', 'X', '2', '1X', '12', 'X2', 'Over 2.5', 'Under 2.5', 'GG', 'NG'.",
+                  "Market pick, e.g. '1', 'X', '2', '1X', '12', 'X2', 'Over 1.5' (2+ total goals), 'Under 1.5', 'Home Over 1.5' / 'Home 1.5' (Home 2+ goals), 'Away Over 1.5' / 'Away 1.5' (Away 2+ goals), 'Over 2.5', 'Under 2.5', 'GG', 'NG'.",
               },
             },
             required: ["market"],
@@ -1075,7 +1083,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "run_pattern_lab",
     description:
-      "Run automated Pattern Lab actions: 'full' (5 analyses + real SportyBet booking codes), 'scoped' (targeted spec), 'verify' (settle completed lab legs), or 'reuse' (re-book a proven strategyId).",
+      "Run automated Pattern Lab actions: 'full' (5 analyses + real SportyBet booking codes), 'scoped' (targeted spec supporting 1.5 / Over 1.5 = 2+ total goals, Under 1.5, Home 1.5 / Home Over 1.5 = Home 2+ goals, Away 1.5 / Away Over 1.5 = Away 2+ goals, Over/Under 2.5, 1X/12/X2, GG/NG), 'verify' (settle completed lab legs), or 'reuse' (re-book a proven strategyId).",
     inputSchema: {
       type: "object",
       properties: {
@@ -1086,7 +1094,8 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         spec: {
           type: "string",
-          description: "Required for mode='scoped', e.g. 'england over 2.5' or 'spain 12 @3.0'.",
+          description:
+            "Required for mode='scoped', e.g. '1.5', 'england home 1.5 4 odds', 'spain away 1.5', 'england over 2.5', or 'spain 12 @3.0'.",
         },
         minOdd: {
           type: "number",

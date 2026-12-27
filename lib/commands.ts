@@ -95,17 +95,66 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
     command: "/over-position",
     aliases: ["/over-pos", "/over", "/under-position", "/under"],
     category: "Position Tracking",
-    shortDesc: "Track Over 2.5 / Under 2.5 & goal totals at a position",
+    shortDesc: "Track Over/Under 1.5, Home 1.5, Away 1.5, Over/Under 2.5 & goal totals at a position",
     meaning:
-      "Tracks goal volume at a specific slot position (1 to 10) across recent rounds: Over 2.5 rate, Under 2.5 rate, average total goals, current Over/Under streak, and O/U 2.5 odds for the next fixture at that slot.",
-    syntax: "/over-position <league> <slot 1-10> [last N]",
+      "Tracks goal volume at a specific slot position (1 to 10 or 'all') across recent rounds: 1.5 / Over 1.5 (2+ total goals), Under 1.5 (0 or 1 total goal), Home 1.5 (Home Over 1.5 = Home team 2+ goals), Away 1.5 (Away Over 1.5 = Away team 2+ goals), Over 2.5 rate, Under 2.5 rate, average total goals, current Over/Under streak, and O/U odds for the next fixture at that slot.",
+    syntax: "/over-position <league|all> <slot 1-10|all> [lastN|all] [1.5|Home 1.5|Away 1.5|2.5]",
     examples: [
       "/over-position Germany 3 last 15",
-      "/over-position England 1 last 10",
-      "/over-position France 8 last 12",
+      "/over-position England 1 last 10 1.5",
+      "/over-position Spain 2 last 15 Home 1.5",
+      "/over-position France 8 last 12 Away 1.5",
     ],
     aiDirective:
-      "The user invoked /over-position. Call track_position_across_rounds with focus='over'. Highlight Over 2.5 count & %, Under 2.5 count & %, average total goals, current Over/Under streak, round-by-round scores with goal totals, and the next match O/U odds at that slot.",
+      "The user invoked /over-position. Call track_position_across_rounds with focus='over'. Highlight 1.5 / Over 1.5 (2+ total goals), Under 1.5 (0-1 total goals), Home 1.5 (Home 2+ goals), Away 1.5 (Away 2+ goals), Over 2.5 and Under 2.5 counts & %, average total goals, current Over/Under streak, round-by-round scores with goal totals, and the next match O/U odds at that slot.",
+  },
+  {
+    command: "/goals-1.5",
+    aliases: ["/1.5", "/o1.5", "/over-1.5"],
+    category: "Position Tracking",
+    shortDesc: "Track 1.5 (Over 1.5 = 2+ total goals), Under 1.5, Home 1.5, and Away 1.5 at a position",
+    meaning:
+      "Tracks 1.5 goal markets at a slot position (1 to 10 or 'all') across a league (or 'all'): 1.5 / Over 1.5 (2 or more total match goals), Under 1.5 (0 or 1 total goal), Home 1.5 (Home team scores 2+ goals), and Away 1.5 (Away team scores 2+ goals).",
+    syntax: "/goals-1.5 <league|all> <slot 1-10|all> [lastN|all]",
+    examples: [
+      "/goals-1.5 England 2 last 15",
+      "/1.5 Spain all last 10",
+      "/over-1.5 Germany 4 all",
+    ],
+    aiDirective:
+      "The user invoked /goals-1.5. Call track_position_across_rounds with focus='over' (and backtest_custom_rule with market='Over 1.5' if they ask for 7-day backtest stats). Report Over 1.5 (2+ total goals), Under 1.5 (0-1 goal), Home 1.5 (Home 2+ goals), and Away 1.5 (Away 2+ goals) hit rates, recent scores, and the next upcoming match at that slot.",
+  },
+  {
+    command: "/home-1.5",
+    aliases: ["/home1.5", "/h1.5"],
+    category: "Position Tracking",
+    shortDesc: "Track Home 1.5 (Home team scores 2+ goals) at a position",
+    meaning:
+      "Tracks how often the Home team alone scores 2 or more goals (Home Over 1.5: homeGoals >= 2) at your chosen slot position (1 to 10 or 'all') across recent rounds, including hit rate, average Home goals, and the next Home team at that slot.",
+    syntax: "/home-1.5 <league|all> <slot 1-10|all> [lastN|all]",
+    examples: [
+      "/home-1.5 England 1 last 15",
+      "/home1.5 Spain all last 10",
+      "/home-1.5 Germany 3 all",
+    ],
+    aiDirective:
+      "The user invoked /home-1.5. Call track_position_across_rounds with focus='home' (and backtest_custom_rule with market='Home Over 1.5' if they ask for backtest ROI/EV). Clearly report Home Over 1.5 (Home 2+ goals) hit rate (home_over_1_5_pct), average Home goals, round-by-round scores where Home scored 2+, and the next Home team at that slot.",
+  },
+  {
+    command: "/away-1.5",
+    aliases: ["/away1.5", "/a1.5"],
+    category: "Position Tracking",
+    shortDesc: "Track Away 1.5 (Away team scores 2+ goals) at a position",
+    meaning:
+      "Tracks how often the Away team alone scores 2 or more goals (Away Over 1.5: awayGoals >= 2) at your chosen slot position (1 to 10 or 'all') across recent rounds, including hit rate, average Away goals, and the next Away team at that slot.",
+    syntax: "/away-1.5 <league|all> <slot 1-10|all> [lastN|all]",
+    examples: [
+      "/away-1.5 England 5 last 15",
+      "/away1.5 Italy all last 10",
+      "/away-1.5 France 7 all",
+    ],
+    aiDirective:
+      "The user invoked /away-1.5. Call track_position_across_rounds with focus='away' (and backtest_custom_rule with market='Away Over 1.5' if they ask for backtest ROI/EV). Clearly report Away Over 1.5 (Away 2+ goals) hit rate (away_over_1_5_pct), average Away goals, round-by-round scores where Away scored 2+, and the next Away team at that slot.",
   },
   {
     command: "/btts-position",
@@ -189,11 +238,13 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
     category: "Position Tracking",
     shortDesc: "Run automated Pattern Lab analyses, book real SportyBet codes, and save to /lab (0 AI memory impact)",
     meaning:
-      "Runs the automated Pattern Lab without touching AI memory or consuming AI tokens. Use /lab by itself to run 5 automated position pattern analyses across Daily, Mid-Week (3-day), and 7-Day windows across ALL leagues and each individual league, prioritizing proven 100% working strategies, booking real SportyBet codes, and saving every run to /lab. Use /lab <spec> (for example /lab england over 2.5 or /lab 2.5) to run a targeted scoped analysis (which also auto-runs the full 5-strategy /lab first if Lab is not active yet).",
-    syntax: "/lab [min odd e.g. 2.5 | league | market | pos #]",
+      "Runs the automated Pattern Lab without touching AI memory or consuming AI tokens. Use /lab by itself to run 5 automated position pattern analyses across Daily, Mid-Week (3-day), and 7-Day windows across ALL leagues and each individual league, prioritizing proven 100% working strategies, booking real SportyBet codes, and saving every run to /lab. Use /lab <spec> (for example /lab 1.5 for Over 1.5 = 2+ total goals, /lab england home 1.5 for Home 2+ goals, /lab spain away 1.5 for Away 2+ goals, /lab england over 2.5, or /lab 2.5) to run a targeted scoped analysis (which also auto-runs the full 5-strategy /lab first if Lab is not active yet).",
+    syntax: "/lab [min odd e.g. 2.5 | league | market e.g. 1.5, Home 1.5, Away 1.5 | pos #]",
     examples: [
       "/lab",
-      "/lab 2.5",
+      "/lab 1.5",
+      "/lab england home 1.5 4 odds",
+      "/lab spain away 1.5",
       "/lab england over 2.5 min 3.5",
       "/lab spain 12 @3.0",
     ],
@@ -228,11 +279,12 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
     category: "Live & Results",
     shortDesc: "Generate a real SportyBet vFootball booking code for 1 or more matches",
     meaning:
-      "Creates a real, live SportyBet booking code (no login or stake required) for one or more vFootball upcoming or live matches. You can pick matches by league and slot position (e.g. England position 2), by team names (e.g. ARS vs EVE), or by game_id. Supported markets: Home (1), Draw (X), Away (2), Double Chance 1X (Home or Draw), 12 (Home or Away), X2 (Draw or Away), Over/Under (e.g. Over 2.5, Under 2.5), GG (BTTS Yes), NG (BTTS No), and 1st Half 1X2.",
+      "Creates a real, live SportyBet booking code (no login or stake required) for one or more vFootball upcoming or live matches. You can pick matches by league and slot position (e.g. England position 2), by team names (e.g. ARS vs EVE), or by game_id. Supported markets: Home (1), Draw (X), Away (2), Double Chance 1X (Home or Draw), 12 (Home or Away), X2 (Draw or Away), 1.5 / Over 1.5 (2+ total goals), Under 1.5 (0 or 1 total goal), Home 1.5 / Home Over 1.5 (Home 2+ goals), Away 1.5 / Away Over 1.5 (Away 2+ goals), Over 2.5, Under 2.5, GG (BTTS Yes), NG (BTTS No), and 1st Half 1X2.",
     syntax: "/book <league position | team vs team | game_id> <pick> [, more legs...]",
     examples: [
       "/book England 2 12",
-      "/book ARS vs EVE Over 2.5",
+      "/book ARS vs EVE Over 1.5",
+      "/book England 1 Home 1.5, Spain 3 Away 1.5",
       "/book England 1 Home, Spain 3 1X, Germany 2 Over 2.5",
       "/book live England 2 1X",
     ],
@@ -397,8 +449,8 @@ export function resolveInstantCommandHelp(userText: string): string | null {
     return formatAllCommandsHelp();
   }
 
-  // Matches standalone `@@`, `@@ /position`, `@@/position`, or `@@position`
-  const atMatch = trimmed.match(/^@@(?:\s*(\/?[a-z0-9-]+))?$/i);
+  // Matches standalone `@@`, `@@ /position`, `@@/position`, `@@/home-1.5`, or `@@position`
+  const atMatch = trimmed.match(/^@@(?:\s*(\/?[a-z0-9.-]+))?$/i);
   if (!atMatch) return null;
 
   const target = (atMatch[1] || "").trim();
