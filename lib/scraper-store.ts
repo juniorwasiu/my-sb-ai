@@ -9,6 +9,11 @@ export interface MatchOdds {
   goals_line?: number;
   over?: number;
   under?: number;
+  dc_1x?: number;
+  dc_12?: number;
+  dc_x2?: number;
+  gg?: number;
+  ng?: number;
 }
 
 export interface LiveMatchRecord {
@@ -47,6 +52,10 @@ export interface ResultMatchRecord {
 
 export interface LiveFeedPayload {
   updated_at: string | null;
+  last_fresh_at?: string | null;
+  live_fetch_ok?: boolean;
+  upcoming_fetch_ok?: boolean;
+  stale?: boolean;
   today: string;
   live_count: number;
   upcoming_count: number;
@@ -68,16 +77,17 @@ export interface ScraperStatus {
   live_count: number;
   upcoming_count: number;
   last_live_poll: string | null;
+  last_fresh_at?: string | null;
+  stale?: boolean;
   total_results_7d: number;
   days: DaySummary[];
   updated_at: string | null;
 }
 
-export const SCRAPER_DATA_DIR =
-  process.env.SCRAPER_DATA_DIR ||
-  (process.env.NODE_ENV === "production"
-    ? path.join(process.cwd(), "scraper", "data")
-    : path.join(os.homedir(), ".my-sb-ai-data"));
+const DEFAULT_DATA_DIR = path.join(os.homedir(), ".my-sb-ai-data");
+export const SCRAPER_DATA_DIR = process.env.SCRAPER_DATA_DIR
+  ? path.resolve(process.env.SCRAPER_DATA_DIR)
+  : DEFAULT_DATA_DIR;
 export const SCRAPER_RESULTS_DIR = path.join(SCRAPER_DATA_DIR, "results");
 export const SCRAPER_LIVE_FILE = path.join(SCRAPER_DATA_DIR, "live_matches.json");
 export const SCRAPER_STATUS_FILE = path.join(SCRAPER_DATA_DIR, "status.json");
@@ -158,8 +168,9 @@ export function readScraperStatus(): ScraperStatus {
     SCRAPER_STATUS_FILE,
     {},
   );
-  const lastPollMs = live.updated_at ? Date.parse(live.updated_at) : 0;
-  const isFresh = lastPollMs > 0 && Date.now() - lastPollMs < 60_000;
+  const freshTimestamp = live.last_fresh_at ?? live.updated_at;
+  const lastFreshMs = freshTimestamp ? Date.parse(freshTimestamp) : 0;
+  const isFresh = lastFreshMs > 0 && Date.now() - lastFreshMs < 60_000;
 
   return {
     running: isFresh,
@@ -169,6 +180,8 @@ export function readScraperStatus(): ScraperStatus {
     live_count: live.live_count,
     upcoming_count: live.upcoming_count,
     last_live_poll: live.updated_at,
+    last_fresh_at: freshTimestamp ?? null,
+    stale: Boolean(live.stale) || !isFresh,
     total_results_7d: totalResults,
     days,
     updated_at: savedStatus.updated_at ?? live.updated_at,
@@ -254,7 +267,7 @@ export function queryMatchResults(filters: {
   }
 
   const total = rows.length;
-  const limit = Math.min(Math.max(filters.limit ?? 100, 1), 1000);
+  const limit = Math.min(Math.max(filters.limit ?? 100, 1), 50000);
   return {
     window_dates: windowDates,
     date_filter: dateFilter,
@@ -789,5 +802,356 @@ export function scanAllPositionsStreaks(filters: {
     league: leagueQuery,
     rounds_scanned_per_position: lastN,
     positions,
+  };
+}
+
+export interface BacktestRuleSampleMatch {
+  date: string;
+  time: string;
+  league: string;
+  position: number;
+  home_team: string;
+  away_team: string;
+  score: string;
+  odd: number | null;
+  won: boolean;
+  prev_round_score: string | null;
+}
+
+export interface BacktestRuleResult {
+  rule: {
+    league: string;
+    position: number | "ALL";
+    market: string;
+    normalized_market: string;
+    prevRoundCondition: string | null;
+    minOdd: number | null;
+    maxOdd: number | null;
+    days: number;
+  };
+  total_triggers: number;
+  wins: number;
+  losses: number;
+  hit_rate_pct: number;
+  wilson_lower_pct: number;
+  avg_odd: number;
+  estimated_odds_used: number;
+  net_profit_units: number;
+  roi_pct: number;
+  ev_pct: number;
+  longest_win_streak: number;
+  longest_loss_streak: number;
+  current_streak: number;
+  recent_triggers: BacktestRuleSampleMatch[];
+}
+
+function normalizeBacktestMarket(raw: string): string {
+  const cleaned = String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ");
+  if (cleaned === "1" || cleaned === "h" || cleaned === "home" || cleaned === "home win") return "1";
+  if (cleaned === "x" || cleaned === "d" || cleaned === "draw") return "X";
+  if (cleaned === "2" || cleaned === "a" || cleaned === "away" || cleaned === "away win") return "2";
+  if (cleaned === "1x" || cleaned === "dc 1x" || cleaned === "home or draw" || cleaned === "1x (home or draw)") return "1X";
+  if (cleaned === "12" || cleaned === "dc 12" || cleaned === "home or away" || cleaned === "no draw" || cleaned === "12 (home or away)") return "12";
+  if (cleaned === "x2" || cleaned === "dc x2" || cleaned === "draw or away" || cleaned === "x2 (draw or away)") return "X2";
+  if (/^(?:over|ov|o)\s*1\.5$/.test(cleaned)) return "Over 1.5";
+  if (/^(?:under|un|u)\s*1\.5$/.test(cleaned)) return "Under 1.5";
+  if (/^(?:over|ov|o)(?:\s*2\.5)?$/.test(cleaned)) return "Over 2.5";
+  if (/^(?:under|un|u)(?:\s*2\.5)?$/.test(cleaned)) return "Under 2.5";
+  if (/^(?:over|ov|o)\s*3\.5$/.test(cleaned)) return "Over 3.5";
+  if (/^(?:under|un|u)\s*3\.5$/.test(cleaned)) return "Under 3.5";
+  if (cleaned === "gg" || cleaned === "btts" || cleaned === "btts yes" || cleaned === "both teams to score") return "GG";
+  if (cleaned === "ng" || cleaned === "btts no" || cleaned === "no goal") return "NG";
+  return raw.trim() || "1";
+}
+
+function evaluateBacktestMarket(normalizedMarket: string, score: string): boolean | null {
+  const g = parseScoreGoals(score);
+  if (!g) return null;
+  const [hg, ag] = g;
+  const total = hg + ag;
+
+  switch (normalizedMarket) {
+    case "1":
+      return hg > ag;
+    case "X":
+      return hg === ag;
+    case "2":
+      return ag > hg;
+    case "1X":
+      return hg >= ag;
+    case "12":
+      return hg !== ag;
+    case "X2":
+      return ag >= hg;
+    case "Over 1.5":
+      return total > 1.5;
+    case "Under 1.5":
+      return total < 1.5;
+    case "Over 2.5":
+      return total > 2.5;
+    case "Under 2.5":
+      return total < 2.5;
+    case "Over 3.5":
+      return total > 3.5;
+    case "Under 3.5":
+      return total < 3.5;
+    case "GG":
+      return hg > 0 && ag > 0;
+    case "NG":
+      return hg === 0 || ag === 0;
+    default: {
+      const exact = parseScoreGoals(normalizedMarket);
+      if (exact) return hg === exact[0] && ag === exact[1];
+      return null;
+    }
+  }
+}
+
+function resolveBacktestOdd(
+  odds: MatchOdds | null | undefined,
+  normalizedMarket: string,
+): { odd: number; isEstimated: boolean } {
+  if (odds) {
+    if (normalizedMarket === "1" && odds.home_win && odds.home_win > 1) return { odd: odds.home_win, isEstimated: false };
+    if (normalizedMarket === "X" && odds.draw && odds.draw > 1) return { odd: odds.draw, isEstimated: false };
+    if (normalizedMarket === "2" && odds.away_win && odds.away_win > 1) return { odd: odds.away_win, isEstimated: false };
+    if (normalizedMarket === "1X" && odds.dc_1x && odds.dc_1x > 1) return { odd: odds.dc_1x, isEstimated: false };
+    if (normalizedMarket === "12" && odds.dc_12 && odds.dc_12 > 1) return { odd: odds.dc_12, isEstimated: false };
+    if (normalizedMarket === "X2" && odds.dc_x2 && odds.dc_x2 > 1) return { odd: odds.dc_x2, isEstimated: false };
+    if (normalizedMarket === "Over 2.5" && odds.over && odds.over > 1 && (!odds.goals_line || odds.goals_line === 2.5)) {
+      return { odd: odds.over, isEstimated: false };
+    }
+    if (normalizedMarket === "Under 2.5" && odds.under && odds.under > 1 && (!odds.goals_line || odds.goals_line === 2.5)) {
+      return { odd: odds.under, isEstimated: false };
+    }
+    if (normalizedMarket === "GG" && odds.gg && odds.gg > 1) return { odd: odds.gg, isEstimated: false };
+    if (normalizedMarket === "NG" && odds.ng && odds.ng > 1) return { odd: odds.ng, isEstimated: false };
+  }
+
+  const defaults: Record<string, number> = {
+    "1": 2.25,
+    X: 3.3,
+    "2": 3.1,
+    "1X": 1.32,
+    "12": 1.28,
+    X2: 1.55,
+    "Over 1.5": 1.28,
+    "Under 1.5": 3.4,
+    "Over 2.5": 1.85,
+    "Under 2.5": 1.85,
+    "Over 3.5": 3.1,
+    "Under 3.5": 1.35,
+    GG: 1.75,
+    NG: 1.95,
+  };
+  return { odd: defaults[normalizedMarket] ?? 2.0, isEstimated: true };
+}
+
+function wilsonLowerBoundPct(wins: number, total: number, z = 1.96): number {
+  if (total <= 0) return 0;
+  const p = wins / total;
+  const z2 = z * z;
+  const denom = 1 + z2 / total;
+  const center = p + z2 / (2 * total);
+  const margin = z * Math.sqrt((p * (1 - p) + z2 / (4 * total)) / total);
+  const lower = Math.max(0, (center - margin) / denom);
+  return Number((lower * 100).toFixed(1));
+}
+
+function matchesPrevRoundCondition(
+  prevMatchesChronological: Array<{ score: string }>,
+  condition: string,
+): boolean {
+  const cleaned = condition.trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+  if (!cleaned) return true;
+  if (prevMatchesChronological.length === 0) return false;
+
+  // Support "2 draws" / "3 overs" / "2 consecutive draws" style conditions
+  const streakMatch = cleaned.match(/^(\d+)\s+(?:consecutive\s+)?(.+?)s?$/);
+  if (streakMatch) {
+    const count = Math.max(1, Math.min(10, Number(streakMatch[1])));
+    const subMarket = normalizeBacktestMarket(streakMatch[2]);
+    if (prevMatchesChronological.length < count) return false;
+    const tail = prevMatchesChronological.slice(-count);
+    return tail.every((m) => evaluateBacktestMarket(subMarket, m.score) === true);
+  }
+
+  const latest = prevMatchesChronological[prevMatchesChronological.length - 1];
+  if (cleaned === "no draw" || cleaned === "not draw") {
+    return evaluateBacktestMarket("12", latest.score) === true;
+  }
+  const normalizedCond = normalizeBacktestMarket(cleaned);
+  return evaluateBacktestMarket(normalizedCond, latest.score) === true;
+}
+
+export function backtestCustomRule(params: {
+  league?: string;
+  position?: number;
+  market: string;
+  prevRoundCondition?: string;
+  minOdd?: number;
+  maxOdd?: number;
+  days?: number;
+}): BacktestRuleResult {
+  const days = Math.max(1, Math.min(7, Math.floor(Number(params.days) || 7)));
+  const windowDates = new Set(getSevenDayWindow().slice(0, days));
+  const rawLeague = (params.league || "ALL").trim();
+  const isAllLeagues = rawLeague.toUpperCase() === "ALL";
+  const targetPos =
+    typeof params.position === "number" && params.position >= 1 && params.position <= 10
+      ? Math.floor(params.position)
+      : null;
+  const normalizedMarket = normalizeBacktestMarket(params.market);
+  const prevCond = params.prevRoundCondition?.trim() || null;
+  const minOdd =
+    typeof params.minOdd === "number" && Number.isFinite(params.minOdd) && params.minOdd > 1
+      ? params.minOdd
+      : null;
+  const maxOdd =
+    typeof params.maxOdd === "number" && Number.isFinite(params.maxOdd) && params.maxOdd > 1
+      ? params.maxOdd
+      : null;
+
+  const rawRows = queryMatchResults({
+    date: "ALL",
+    league: isAllLeagues ? "ALL" : rawLeague,
+    limit: 50000,
+  }).matches.filter((m) => windowDates.has(m.match_date));
+
+  const positioned = ensurePositions(rawRows).filter((m) =>
+    targetPos === null ? true : m.position === targetPos,
+  );
+
+  // Group by (league, position) and sort oldest-to-newest to evaluate prevRoundCondition accurately
+  const seriesMap = new Map<string, typeof positioned>();
+  for (const m of positioned) {
+    const key = `${m.league}|${m.position}`;
+    const arr = seriesMap.get(key);
+    if (arr) arr.push(m);
+    else seriesMap.set(key, [m]);
+  }
+
+  const triggered: Array<BacktestRuleSampleMatch & { isEstimatedOdd: boolean }> = [];
+
+  for (const list of seriesMap.values()) {
+    list.sort(
+      (a, b) =>
+        a.match_date.localeCompare(b.match_date) ||
+        a.match_time.localeCompare(b.match_time) ||
+        a.game_id.localeCompare(b.game_id),
+    );
+
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      if (prevCond) {
+        const prevSlice = list.slice(Math.max(0, i - 10), i);
+        if (!matchesPrevRoundCondition(prevSlice, prevCond)) continue;
+      }
+
+      const won = evaluateBacktestMarket(normalizedMarket, m.score);
+      if (won === null) continue;
+
+      const { odd, isEstimated } = resolveBacktestOdd(m.odds, normalizedMarket);
+      if (minOdd !== null && odd < minOdd) continue;
+      if (maxOdd !== null && odd > maxOdd) continue;
+
+      triggered.push({
+        date: m.match_date,
+        time: m.match_time,
+        league: m.league,
+        position: m.position,
+        home_team: m.home_team,
+        away_team: m.away_team,
+        score: m.score,
+        odd: Number(odd.toFixed(2)),
+        won,
+        prev_round_score: i > 0 ? list[i - 1].score : null,
+        isEstimatedOdd: isEstimated,
+      });
+    }
+  }
+
+  // Sort chronologically oldest-to-newest for streak calculation
+  triggered.sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      a.time.localeCompare(b.time) ||
+      a.league.localeCompare(b.league) ||
+      a.position - b.position,
+  );
+
+  let wins = 0;
+  let losses = 0;
+  let netProfit = 0;
+  let oddSum = 0;
+  let estimatedOddsUsed = 0;
+  let longestWinStreak = 0;
+  let longestLossStreak = 0;
+  let runWin = 0;
+  let runLoss = 0;
+
+  for (const t of triggered) {
+    const o = t.odd ?? 1;
+    oddSum += o;
+    if (t.isEstimatedOdd) estimatedOddsUsed++;
+    if (t.won) {
+      wins++;
+      netProfit += o - 1;
+      runWin++;
+      runLoss = 0;
+      if (runWin > longestWinStreak) longestWinStreak = runWin;
+    } else {
+      losses++;
+      netProfit -= 1;
+      runLoss++;
+      runWin = 0;
+      if (runLoss > longestLossStreak) longestLossStreak = runLoss;
+    }
+  }
+
+  const total = wins + losses;
+  const hitRatePct = total > 0 ? Number(((wins / total) * 100).toFixed(1)) : 0;
+  const wilsonLower = wilsonLowerBoundPct(wins, total);
+  const avgOdd = total > 0 ? Number((oddSum / total).toFixed(2)) : 0;
+  const netProfitUnits = Number(netProfit.toFixed(2));
+  const roiPct = total > 0 ? Number(((netProfit / total) * 100).toFixed(1)) : 0;
+  const evPct =
+    total > 0 ? Number((((wilsonLower / 100) * avgOdd - 1) * 100).toFixed(1)) : 0;
+  const currentStreak = runWin > 0 ? runWin : runLoss > 0 ? -runLoss : 0;
+
+  const recentTriggers: BacktestRuleSampleMatch[] = [...triggered]
+    .reverse()
+    .slice(0, 20)
+    .map(({ isEstimatedOdd: _est, ...rest }) => rest);
+
+  return {
+    rule: {
+      league: isAllLeagues ? "ALL" : rawLeague,
+      position: targetPos ?? "ALL",
+      market: params.market,
+      normalized_market: normalizedMarket,
+      prevRoundCondition: prevCond,
+      minOdd,
+      maxOdd,
+      days,
+    },
+    total_triggers: total,
+    wins,
+    losses,
+    hit_rate_pct: hitRatePct,
+    wilson_lower_pct: wilsonLower,
+    avg_odd: avgOdd,
+    estimated_odds_used: estimatedOddsUsed,
+    net_profit_units: netProfitUnits,
+    roi_pct: roiPct,
+    ev_pct: evPct,
+    longest_win_streak: longestWinStreak,
+    longest_loss_streak: longestLossStreak,
+    current_streak: currentStreak,
+    recent_triggers: recentTriggers,
   };
 }

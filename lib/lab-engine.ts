@@ -8,12 +8,17 @@ import {
   readLiveFeed,
   toISODate,
   type LiveMatchRecord,
+  type MatchOdds,
   type ResultMatchRecord,
 } from "@/lib/scraper-store";
 import {
   bookVFootballSelections,
+  fetchVFootballEvents,
+  normalizeMarketPick,
+  normalizeRegion,
   type BookSelectionInput,
   type BookingResult,
+  type VFootballEvent,
 } from "@/lib/sporty-booker";
 
 export const LAB_STORE_FILE = path.join(SCRAPER_DATA_DIR, "lab_store.json");
@@ -51,6 +56,11 @@ export interface TimeframeHitStat {
   hitRatePct: number;
   streak: number;
   drought: number;
+  avgOdd?: number;
+  netProfitUnits?: number;
+  roiPct?: number;
+  evPct?: number;
+  wilsonLowerPct?: number;
 }
 
 export interface TimeframeStats {
@@ -82,6 +92,13 @@ export interface StrategyRecord {
   reusedCount: number;
   lastBookedAt?: string | null;
   lastSettledAt?: string | null;
+  settledLegs?: number;
+  wonLegs?: number;
+  avgOdd?: number;
+  netProfitUnits?: number;
+  roiPct?: number;
+  evPct?: number;
+  wilsonLowerPct?: number;
 }
 
 export interface BookedLegWithStatus {
@@ -116,8 +133,19 @@ export interface SettlementSummary {
   lostLegs: number;
   pendingLegs: number;
   totalLegs: number;
+  matchesWon?: number;
+  matchesTotal?: number;
+  codesWon?: number;
+  codesLost?: number;
+  codesPending?: number;
+  totalCodes?: number;
+  codeWinRatePct?: number;
   hitRatePct: number;
   status: "PENDING" | "WON" | "PARTIAL" | "LOST";
+  avgOdd?: number;
+  netProfitUnits?: number;
+  roiPct?: number;
+  evPct?: number;
 }
 
 export interface LabAnalysisItem {
@@ -137,6 +165,13 @@ export interface LabAnalysisItem {
   booking: LabBookingSnapshot;
   settlement: SettlementSummary;
   countedInStrategyStats?: boolean;
+  countedSettledLegs?: number;
+  countedWonLegs?: number;
+  avgOdd?: number;
+  netProfitUnits?: number;
+  roiPct?: number;
+  evPct?: number;
+  wilsonLowerPct?: number;
 }
 
 export interface LabRun {
@@ -184,6 +219,13 @@ export interface LabSummaryStats {
   totalStrategies: number;
   activeWinners100Count: number;
   elite80Count: number;
+  codesWon?: number;
+  codesLost?: number;
+  codesPending?: number;
+  totalCodes?: number;
+  codeWinRatePct?: number;
+  matchesWon?: number;
+  matchesTotal?: number;
   settledLegs: number;
   wonLegs: number;
   lostLegs: number;
@@ -192,6 +234,10 @@ export interface LabSummaryStats {
   todayWins: number;
   todayRuns: number;
   todayWinRatePct: number;
+  avgOdd?: number;
+  netProfitUnits?: number;
+  roiPct?: number;
+  evPct?: number;
 }
 
 export interface TimeframeBreakdownEntry {
@@ -285,10 +331,96 @@ interface CandidateAnalysis {
   rationale: string;
   timeframeStats: TimeframeStats;
   score: number;
+  avgOdd: number;
+  netProfitUnits: number;
+  roiPct: number;
+  evPct: number;
+  wilsonLowerPct: number;
 }
 
 const MAX_RUNS = 50;
 const MAX_ELITE80 = 100;
+
+// In-process serialized write queue for lab_store.json mutations
+let labStoreLockChain: Promise<void> = Promise.resolve();
+
+export async function withLabStoreLock<T>(
+  fn: () => Promise<T> | T,
+): Promise<T> {
+  let releaseLock!: () => void;
+  const nextLock = new Promise<void>((resolve) => {
+    releaseLock = resolve;
+  });
+  const prevLock = labStoreLockChain;
+  labStoreLockChain = prevLock.then(() => nextLock);
+  await prevLock;
+  try {
+    return await fn();
+  } finally {
+    releaseLock();
+  }
+}
+
+const DEFAULT_MARKET_ODD: Record<LabMarket, number> = {
+  "1": 2.25,
+  X: 3.3,
+  "2": 3.1,
+  "1X": 1.32,
+  "12": 1.28,
+  X2: 1.55,
+  "Over 2.5": 1.85,
+  "Under 2.5": 1.85,
+  GG: 1.75,
+  NG: 1.95,
+};
+
+function resolveHistoricalMarketOdd(
+  odds: MatchOdds | null | undefined,
+  market: LabMarket,
+): number {
+  if (odds) {
+    if (market === "1" && odds.home_win && odds.home_win > 1) return odds.home_win;
+    if (market === "X" && odds.draw && odds.draw > 1) return odds.draw;
+    if (market === "2" && odds.away_win && odds.away_win > 1) return odds.away_win;
+    if (market === "1X" && odds.dc_1x && odds.dc_1x > 1) return odds.dc_1x;
+    if (market === "12" && odds.dc_12 && odds.dc_12 > 1) return odds.dc_12;
+    if (market === "X2" && odds.dc_x2 && odds.dc_x2 > 1) return odds.dc_x2;
+    if (market === "Over 2.5" && odds.over && odds.over > 1) return odds.over;
+    if (market === "Under 2.5" && odds.under && odds.under > 1) return odds.under;
+    if (market === "GG" && odds.gg && odds.gg > 1) return odds.gg;
+    if (market === "NG" && odds.ng && odds.ng > 1) return odds.ng;
+  }
+  return DEFAULT_MARKET_ODD[market];
+}
+
+function wilsonLowerBound(wins: number, total: number, z = 1.645): number {
+  if (total <= 0) return 0;
+  const p = wins / total;
+  const z2 = z * z;
+  const denom = 1 + z2 / total;
+  const center = p + z2 / (2 * total);
+  const margin = z * Math.sqrt((p * (1 - p) + z2 / (4 * total)) / total);
+  return Math.max(0, (center - margin) / denom);
+}
+
+/**
+ * Determines whether a strategy has earned auto-reuse in FULL_5 runs.
+ * Prevents a single lucky 1-leg win from hijacking reuse slots.
+ */
+function isStrategyEligibleForReuse(s: StrategyRecord): boolean {
+  if (!s.lastRunWorked100) return false;
+  const settledLegs = s.settledLegs ?? 0;
+  const hasMeaningfulSample =
+    s.allTimeRuns >= 3 ||
+    settledLegs >= 5 ||
+    (s.allTimeRuns >= 2 && settledLegs >= 3 && s.allTimeWinRate >= 100);
+  if (!hasMeaningfulSample) return false;
+
+  const roi = s.roiPct ?? 0;
+  const ev = s.evPct ?? 0;
+  const hasPositiveValue = roi > 0 || ev > 0;
+  return hasPositiveValue && s.allTimeWinRate >= 55;
+}
 
 const MARKET_SLUG: Record<LabMarket, string> = {
   "1": "home1",
@@ -505,14 +637,23 @@ function computeHitStat(
 ): TimeframeHitStat {
   let hits = 0;
   let total = 0;
+  let oddSum = 0;
+  let netProfit = 0;
   const flags: boolean[] = [];
 
   for (const m of matchesNewestFirst) {
     const outcome = evaluateMarketOutcome(market, m.score);
     if (!outcome) continue;
     total++;
+    const odd = resolveHistoricalMarketOdd(m.odds, market);
+    oddSum += odd;
     const won = outcome === "WON";
-    if (won) hits++;
+    if (won) {
+      hits++;
+      netProfit += odd - 1;
+    } else {
+      netProfit -= 1;
+    }
     flags.push(won);
   }
 
@@ -528,12 +669,24 @@ function computeHitStat(
     else break;
   }
 
+  const avgOdd = total > 0 ? Number((oddSum / total).toFixed(2)) : DEFAULT_MARKET_ODD[market];
+  const wilsonLower = wilsonLowerBound(hits, total, 1.645);
+  const wilsonLowerPct = Number((wilsonLower * 100).toFixed(1));
+  const netProfitUnits = Number(netProfit.toFixed(2));
+  const roiPct = total > 0 ? Number(((netProfit / total) * 100).toFixed(1)) : 0;
+  const evPct = total > 0 ? Number(((wilsonLower * avgOdd - 1) * 100).toFixed(1)) : 0;
+
   return {
     hits,
     total,
     hitRatePct: total > 0 ? Number(((hits / total) * 100).toFixed(1)) : 0,
     streak,
     drought,
+    avgOdd,
+    netProfitUnits,
+    roiPct,
+    evPct,
+    wilsonLowerPct,
   };
 }
 
@@ -547,26 +700,161 @@ function buildHdaSequence(matchesNewestFirst: PositionedResult[]): string {
   return codes.join(" ");
 }
 
-function computeSettlementForLegs(legs: BookedLegWithStatus[]): SettlementSummary {
+/**
+ * Strict full-code settlement for a single Lab booking code.
+ * - WON only when totalLegs > 0 && wonLegs === totalLegs && lostLegs === 0 && pendingLegs === 0
+ * - LOST immediately when lostLegs > 0 (even if other legs won or are pending)
+ * - PENDING otherwise
+ * Payout is flat 1-unit per code: (totalOdds - 1) on full-code WON, -1 on LOST, 0 on PENDING.
+ */
+function computeSettlementForLegs(
+  legs: BookedLegWithStatus[],
+  totalOdds?: number,
+): SettlementSummary {
   const totalLegs = legs.length;
   let wonLegs = 0;
   let lostLegs = 0;
   let pendingLegs = 0;
+  let combinedOdd = 1;
 
   for (const leg of legs) {
-    if (leg.status === "WON") wonLegs++;
-    else if (leg.status === "LOST") lostLegs++;
-    else pendingLegs++;
+    const legOdd = leg.odd && leg.odd > 1 ? leg.odd : 1;
+    combinedOdd *= legOdd;
+    if (leg.status === "WON") {
+      wonLegs++;
+    } else if (leg.status === "LOST") {
+      lostLegs++;
+    } else {
+      pendingLegs++;
+    }
   }
 
   const settledLegs = wonLegs + lostLegs;
   const hitRatePct =
     settledLegs > 0 ? Number(((wonLegs / settledLegs) * 100).toFixed(1)) : 0;
 
+  const effectiveCodeOdd =
+    typeof totalOdds === "number" && Number.isFinite(totalOdds) && totalOdds > 1
+      ? Number(totalOdds.toFixed(2))
+      : totalLegs > 0
+        ? Number(combinedOdd.toFixed(2))
+        : 0;
+
   let status: SettlementSummary["status"] = "PENDING";
-  if (totalLegs > 0 && pendingLegs === 0) {
-    if (wonLegs === totalLegs) status = "WON";
-    else if (wonLegs === 0) status = "LOST";
+  if (totalLegs > 0 && wonLegs === totalLegs && lostLegs === 0 && pendingLegs === 0) {
+    status = "WON";
+  } else if (lostLegs > 0) {
+    status = "LOST";
+  }
+
+  const netProfitUnits =
+    status === "WON"
+      ? Number((Math.max(1, effectiveCodeOdd) - 1).toFixed(2))
+      : status === "LOST"
+        ? -1
+        : 0;
+
+  const roiPct =
+    status === "WON"
+      ? Number(((Math.max(1, effectiveCodeOdd) - 1) * 100).toFixed(1))
+      : status === "LOST"
+        ? -100
+        : 0;
+
+  const wilsonLower = wilsonLowerBound(wonLegs, settledLegs, 1.645);
+  const evPct =
+    settledLegs > 0 && effectiveCodeOdd > 0
+      ? Number(((wilsonLower * effectiveCodeOdd - 1) * 100).toFixed(1))
+      : 0;
+
+  const totalCodes = totalLegs > 0 ? 1 : 0;
+  const codesWon = status === "WON" ? 1 : 0;
+  const codesLost = status === "LOST" ? 1 : 0;
+  const codesPending = totalCodes > 0 && status === "PENDING" ? 1 : 0;
+  const settledCodes = codesWon + codesLost;
+  const codeWinRatePct =
+    settledCodes > 0 ? Number(((codesWon / settledCodes) * 100).toFixed(1)) : 0;
+
+  return {
+    settledLegs,
+    wonLegs,
+    lostLegs,
+    pendingLegs,
+    totalLegs,
+    matchesWon: wonLegs,
+    matchesTotal: totalLegs,
+    codesWon,
+    codesLost,
+    codesPending,
+    totalCodes,
+    codeWinRatePct,
+    hitRatePct,
+    status,
+    avgOdd: effectiveCodeOdd,
+    netProfitUnits,
+    roiPct,
+    evPct,
+  };
+}
+
+/**
+ * Aggregates strict full-code settlement and match-level leg counts across all analyses in a LabRun.
+ */
+function computeRunSettlement(analyses: LabAnalysisItem[]): SettlementSummary {
+  let wonLegs = 0;
+  let lostLegs = 0;
+  let pendingLegs = 0;
+  let totalLegs = 0;
+  let codesWon = 0;
+  let codesLost = 0;
+  let codesPending = 0;
+  let totalCodes = 0;
+  let netProfit = 0;
+  let settledCodeOddSum = 0;
+
+  for (const analysis of analyses) {
+    const s = computeSettlementForLegs(
+      analysis.booking?.legs ?? [],
+      analysis.booking?.total_odds,
+    );
+    wonLegs += s.wonLegs;
+    lostLegs += s.lostLegs;
+    pendingLegs += s.pendingLegs;
+    totalLegs += s.totalLegs;
+    codesWon += s.codesWon ?? 0;
+    codesLost += s.codesLost ?? 0;
+    codesPending += s.codesPending ?? 0;
+    totalCodes += s.totalCodes ?? 0;
+    netProfit += s.netProfitUnits ?? 0;
+    if (s.status === "WON" || s.status === "LOST") {
+      settledCodeOddSum += s.avgOdd ?? 0;
+    }
+  }
+
+  const settledLegs = wonLegs + lostLegs;
+  const settledCodes = codesWon + codesLost;
+  const hitRatePct =
+    settledLegs > 0 ? Number(((wonLegs / settledLegs) * 100).toFixed(1)) : 0;
+  const codeWinRatePct =
+    settledCodes > 0 ? Number(((codesWon / settledCodes) * 100).toFixed(1)) : 0;
+  const avgOdd =
+    settledCodes > 0 ? Number((settledCodeOddSum / settledCodes).toFixed(2)) : 0;
+  const netProfitUnits = Number(netProfit.toFixed(2));
+  const roiPct =
+    settledCodes > 0 ? Number(((netProfit / settledCodes) * 100).toFixed(1)) : 0;
+  const wilsonLower = wilsonLowerBound(codesWon, settledCodes, 1.645);
+  const evPct =
+    settledCodes > 0 && avgOdd > 0
+      ? Number(((wilsonLower * avgOdd - 1) * 100).toFixed(1))
+      : 0;
+
+  let status: SettlementSummary["status"] = "PENDING";
+  if (totalCodes > 0 && codesWon === totalCodes && codesLost === 0 && codesPending === 0) {
+    status = "WON";
+  } else if (totalCodes === 1 && codesLost === 1) {
+    status = "LOST";
+  } else if (totalCodes > 0 && codesPending === 0) {
+    if (codesWon === 0) status = "LOST";
     else status = "PARTIAL";
   }
 
@@ -576,8 +864,19 @@ function computeSettlementForLegs(legs: BookedLegWithStatus[]): SettlementSummar
     lostLegs,
     pendingLegs,
     totalLegs,
+    matchesWon: wonLegs,
+    matchesTotal: totalLegs,
+    codesWon,
+    codesLost,
+    codesPending,
+    totalCodes,
+    codeWinRatePct,
     hitRatePct,
     status,
+    avgOdd,
+    netProfitUnits,
+    roiPct,
+    evPct,
   };
 }
 
@@ -658,41 +957,36 @@ function evaluateStrategyFromData(
 
   const baseline = MARKET_BASELINE_PCT[market];
 
-  // Bayesian smoothed rate per timeframe so tiny samples do not dominate
-  const smoothedRate = (stat: TimeframeHitStat, priorWeight: number): number => {
-    const priorHits = (baseline / 100) * priorWeight;
-    return ((stat.hits + priorHits) / (stat.total + priorWeight)) * 100;
+  // Risk-adjusted EV% + flat 1-unit ROI% + Wilson lower bound per timeframe
+  const scoreTimeframe = (tf: LabTimeframe, stat: TimeframeHitStat) => {
+    const avgOdd = stat.avgOdd ?? DEFAULT_MARKET_ODD[market];
+    const wilsonLowerPct = stat.wilsonLowerPct ?? 0;
+    const evPct = stat.evPct ?? Number((((wilsonLowerPct / 100) * avgOdd - 1) * 100).toFixed(1));
+    const roiPct = stat.roiPct ?? 0;
+    const netProfitUnits = stat.netProfitUnits ?? 0;
+    return { tf, stat, avgOdd, wilsonLowerPct, evPct, roiPct, netProfitUnits };
   };
 
-  const tfScores: Array<{ tf: LabTimeframe; stat: TimeframeHitStat; smoothed: number; edge: number }> = [
-    {
-      tf: "daily",
-      stat: dailyStat,
-      smoothed: smoothedRate(dailyStat, 6),
-      edge: smoothedRate(dailyStat, 6) - baseline,
-    },
-    {
-      tf: "mid_week",
-      stat: midStat,
-      smoothed: smoothedRate(midStat, 10),
-      edge: smoothedRate(midStat, 10) - baseline,
-    },
-    {
-      tf: "all_7d",
-      stat: allStat,
-      smoothed: smoothedRate(allStat, 14),
-      edge: smoothedRate(allStat, 14) - baseline,
-    },
+  const tfScores = [
+    scoreTimeframe("daily", dailyStat),
+    scoreTimeframe("mid_week", midStat),
+    scoreTimeframe("all_7d", allStat),
   ];
 
   let chosen = tfScores[2]; // default all_7d
   if (preferredTimeframe) {
     chosen = tfScores.find((t) => t.tf === preferredTimeframe) ?? chosen;
   } else {
-    const viable = tfScores.filter((t) => t.stat.total >= 3);
-    if (viable.length > 0) {
-      viable.sort((a, b) => b.edge - a.edge || b.smoothed - a.smoothed);
-      chosen = viable[0];
+    const viable = tfScores.filter((t) => t.stat.total >= 5);
+    const pool = viable.length > 0 ? viable : tfScores.filter((t) => t.stat.total >= 3);
+    if (pool.length > 0) {
+      pool.sort(
+        (a, b) =>
+          b.evPct - a.evPct ||
+          b.roiPct - a.roiPct ||
+          b.wilsonLowerPct - a.wilsonLowerPct,
+      );
+      chosen = pool[0];
     }
   }
 
@@ -701,14 +995,14 @@ function evaluateStrategyFromData(
     chosen.tf === "daily" ? dailyRows : chosen.tf === "mid_week" ? midRows : allRows;
   const sequenceHda = buildHdaSequence(activeRows.length > 0 ? activeRows : allRows);
 
-  // Multi-timeframe alignment bonus
+  // Multi-timeframe positive-ROI / positive-EV alignment bonus
   const alignedCount = [dailyStat, midStat, allStat].filter(
-    (s) => s.total >= 2 && s.hitRatePct >= baseline,
+    (s) => s.total >= 3 && ((s.roiPct ?? 0) > 0 || s.hitRatePct >= baseline),
   ).length;
-  const alignmentBonus = alignedCount >= 3 ? 5 : alignedCount === 2 ? 2.5 : 0;
-  const streakBonus = Math.min(chosenStat.streak, 4) * 1.25;
+  const alignmentBonus = alignedCount >= 3 ? 6 : alignedCount === 2 ? 3 : 0;
+  const streakBonus = Math.min(chosenStat.streak, 4) * 1.1;
 
-  // Confidence (0-99) blends raw smoothed hit rate with positive edge over market baseline
+  // Confidence (20-99) driven by Wilson lower bound + Odds-Adjusted EV% + alignment
   const rawConfidence =
     chosenStat.total > 0
       ? Math.round(
@@ -716,19 +1010,24 @@ function evaluateStrategyFromData(
             20,
             Math.min(
               99,
-              chosen.smoothed * 0.85 + Math.max(0, chosen.edge) * 0.9 + alignmentBonus + streakBonus,
+              52 +
+                chosen.evPct * 1.35 +
+                Math.max(-15, Math.min(25, chosen.roiPct)) * 0.45 +
+                alignmentBonus +
+                streakBonus,
             ),
           ),
         )
       : 50;
 
-  // Composite ranking score balances edge over baseline and reliability
+  // Composite ranking score prioritizes risk-adjusted EV% + realized flat 1-unit ROI%
+  const cappedRoi = Math.max(-30, Math.min(40, chosen.roiPct));
   const compositeScore =
-    chosen.edge * 1.6 +
-    chosen.smoothed * 0.45 +
+    chosen.evPct * 1.9 +
+    cappedRoi * 0.65 +
     alignmentBonus +
     streakBonus +
-    Math.min(chosenStat.total, 40) * 0.12;
+    Math.min(chosenStat.total, 40) * 0.15;
 
   const strategyId = buildStrategyId(leagueScope, position, market, chosen.tf);
   const name = buildStrategyName(leagueScope, position, market, chosen.tf);
@@ -736,7 +1035,10 @@ function evaluateStrategyFromData(
   const rationaleParts: string[] = [];
   if (chosenStat.total > 0) {
     rationaleParts.push(
-      `${timeframeLabel(chosen.tf)}: ${chosenStat.hits}/${chosenStat.total} (${chosenStat.hitRatePct}%)`,
+      `${timeframeLabel(chosen.tf)}: ${chosenStat.hits}/${chosenStat.total} (${chosenStat.hitRatePct}%, Wilson ${chosen.wilsonLowerPct}%)`,
+    );
+    rationaleParts.push(
+      `EV ${chosen.evPct >= 0 ? "+" : ""}${chosen.evPct}% | ROI ${chosen.roiPct >= 0 ? "+" : ""}${chosen.roiPct}% (${chosen.netProfitUnits >= 0 ? "+" : ""}${chosen.netProfitUnits}u @ ${chosen.avgOdd})`,
     );
   }
   if (allStat.total > 0 && chosen.tf !== "all_7d") {
@@ -768,6 +1070,11 @@ function evaluateStrategyFromData(
     rationale: rationaleParts.join(" | "),
     timeframeStats,
     score: compositeScore,
+    avgOdd: chosen.avgOdd,
+    netProfitUnits: chosen.netProfitUnits,
+    roiPct: chosen.roiPct,
+    evPct: chosen.evPct,
+    wilsonLowerPct: chosen.wilsonLowerPct,
   };
 }
 
@@ -968,35 +1275,65 @@ function toLabBookingSnapshot(
   };
 }
 
-function estimateLegOdd(
+function extractRealOddFromEvent(
+  ev: VFootballEvent | undefined,
+  market: LabMarket,
+): number | null {
+  if (!ev || !Array.isArray(ev.markets) || ev.markets.length === 0) return null;
+  const pick = normalizeMarketPick(market);
+  if (!pick) return null;
+  const matchedMarket = ev.markets.find((m) => {
+    if (String(m.id || "") !== pick.marketId) return false;
+    if (!pick.specifier) return true;
+    return String(m.specifier || "") === pick.specifier;
+  });
+  if (!matchedMarket) return null;
+  if (typeof matchedMarket.status === "number" && matchedMarket.status !== 0) return null;
+  const outcome = (matchedMarket.outcomes || []).find(
+    (o) => String(o.id || "") === pick.outcomeId,
+  );
+  if (!outcome) return null;
+  if (typeof outcome.isActive === "number" && outcome.isActive !== 1) return null;
+  const oddNum = Number.parseFloat(String(outcome.odds ?? ""));
+  return Number.isFinite(oddNum) && oddNum > 1 ? oddNum : null;
+}
+
+function resolveLiveLegOdd(
   match: LiveMatchRecord,
   market: LabMarket,
-): number {
+  liveEventsByKey: Map<string, VFootballEvent>,
+): { odd: number; isReal: boolean } {
+  const liveEv =
+    (match.event_id ? liveEventsByKey.get(match.event_id) : undefined) ??
+    (match.game_id ? liveEventsByKey.get(`gid:${match.game_id}`) : undefined);
+  const directOdd = extractRealOddFromEvent(liveEv, market);
+  if (directOdd && directOdd > 1) {
+    return { odd: directOdd, isReal: true };
+  }
+
   const o = match.odds;
   if (o) {
-    if (market === "1" && o.home_win && o.home_win > 1) return o.home_win;
-    if (market === "X" && o.draw && o.draw > 1) return o.draw;
-    if (market === "2" && o.away_win && o.away_win > 1) return o.away_win;
-    if (market === "Over 2.5" && o.over && o.over > 1) return o.over;
-    if (market === "Under 2.5" && o.under && o.under > 1) return o.under;
+    if (market === "1" && o.home_win && o.home_win > 1) return { odd: o.home_win, isReal: true };
+    if (market === "X" && o.draw && o.draw > 1) return { odd: o.draw, isReal: true };
+    if (market === "2" && o.away_win && o.away_win > 1) return { odd: o.away_win, isReal: true };
+    if (market === "1X" && o.dc_1x && o.dc_1x > 1) return { odd: o.dc_1x, isReal: true };
+    if (market === "12" && o.dc_12 && o.dc_12 > 1) return { odd: o.dc_12, isReal: true };
+    if (market === "X2" && o.dc_x2 && o.dc_x2 > 1) return { odd: o.dc_x2, isReal: true };
+    if (market === "Over 2.5" && o.over && o.over > 1) return { odd: o.over, isReal: true };
+    if (market === "Under 2.5" && o.under && o.under > 1) return { odd: o.under, isReal: true };
+    if (market === "GG" && o.gg && o.gg > 1) return { odd: o.gg, isReal: true };
+    if (market === "NG" && o.ng && o.ng > 1) return { odd: o.ng, isReal: true };
   }
-  switch (market) {
-    case "1X":
-    case "12":
-    case "X2":
-      return 1.3;
-    case "GG":
-    case "NG":
-      return 1.72;
-    case "Over 2.5":
-    case "Under 2.5":
-      return 1.85;
-    case "X":
-      return 3.3;
-    case "1":
-    case "2":
-      return 2.15;
-  }
+
+  return { odd: DEFAULT_MARKET_ODD[market], isReal: false };
+}
+
+interface MinOddCandidate {
+  sel: BookSelectionInput;
+  estOdd: number;
+  isRealOdd: boolean;
+  ev: number;
+  exactLeague: boolean;
 }
 
 function buildMinOddCandidatePool(
@@ -1004,17 +1341,21 @@ function buildMinOddCandidatePool(
   position: number,
   market: LabMarket,
   upcomingPositioned: (LiveMatchRecord & { position: number; round_size: number })[],
-): Array<{ sel: BookSelectionInput; estOdd: number }> {
+  liveEventsByKey: Map<string, VFootballEvent>,
+  strategyWinProb: number,
+): MinOddCandidate[] {
   const isAll = league.toUpperCase() === "ALL";
   const lq = league.toLowerCase();
   const seenKeys = new Set<string>();
-  const pool: Array<{ sel: BookSelectionInput; estOdd: number }> = [];
+  const rawPool: MinOddCandidate[] = [];
 
-  const pushMatch = (m: LiveMatchRecord & { position: number }) => {
+  const pushMatch = (m: LiveMatchRecord & { position: number }, exactLeague: boolean) => {
     const key = m.event_id || m.game_id;
     if (!key || seenKeys.has(key)) return;
     seenKeys.add(key);
-    pool.push({
+    const { odd, isReal } = resolveLiveLegOdd(m, market, liveEventsByKey);
+    const ev = strategyWinProb * odd - 1;
+    rawPool.push({
       sel: {
         event_id: m.event_id,
         game_id: m.game_id,
@@ -1025,28 +1366,42 @@ function buildMinOddCandidatePool(
         status: "UPCOMING",
         pick: market,
       },
-      estOdd: estimateLegOdd(m, market),
+      estOdd: odd,
+      isRealOdd: isReal,
+      ev,
+      exactLeague,
     });
   };
 
-  // Priority 1: Exact league + exact slot position across consecutive upcoming rounds
+  // Priority 1: Exact league + exact slot position across upcoming rounds
   for (const m of upcomingPositioned) {
     if (m.position !== position) continue;
     if (!isAll && !m.league.toLowerCase().includes(lq)) continue;
-    pushMatch(m);
-    if (pool.length >= 12) return pool;
+    pushMatch(m, true);
+    if (rawPool.length >= 16) break;
   }
 
-  // Priority 2: Other leagues at the exact same slot position (keeps position pattern intact)
-  if (!isAll) {
+  // Priority 2: Other leagues at the exact same slot position if pool is still small
+  if (!isAll && rawPool.length < 8) {
     for (const m of upcomingPositioned) {
       if (m.position !== position) continue;
-      pushMatch(m);
-      if (pool.length >= 12) return pool;
+      pushMatch(m, false);
+      if (rawPool.length >= 16) break;
     }
   }
 
-  return pool;
+  // Filter out severe negative-value outlier legs when enough healthy candidates exist
+  const healthy = rawPool.filter((c) => c.ev >= -0.15);
+  const working = healthy.length >= 3 ? healthy : rawPool;
+
+  // Sort by exactLeague match, real live odds availability, and highest EV instead of blind chronological stacking
+  working.sort((a, b) => {
+    if (a.exactLeague !== b.exactLeague) return a.exactLeague ? -1 : 1;
+    if (a.isRealOdd !== b.isRealOdd) return a.isRealOdd ? -1 : 1;
+    return b.ev - a.ev || b.estOdd - a.estOdd;
+  });
+
+  return working.slice(0, 12);
 }
 
 async function bookForStrategy(
@@ -1056,21 +1411,46 @@ async function bookForStrategy(
   upcomingPositioned: (LiveMatchRecord & { position: number; round_size: number })[],
   region?: string,
   minOdd?: number | null,
+  strategyWinProb?: number,
+  label?: string,
 ): Promise<LabBookingSnapshot> {
+  const bookingOptions = {
+    source: "lab" as const,
+    label: label || `${leagueShortLabel(league)} Pos ${position} ${market}`,
+  };
   const targetMinOdd =
     typeof minOdd === "number" && Number.isFinite(minOdd) && minOdd > 1.01
       ? Math.min(minOdd, 500)
       : null;
 
   if (targetMinOdd) {
+    // Use 4-second cached SportyBet events to obtain real live odds for all markets (including DC & GG/NG)
+    const liveEventsByKey = new Map<string, VFootballEvent>();
+    try {
+      const { upcoming } = await fetchVFootballEvents(normalizeRegion(region));
+      for (const ev of upcoming) {
+        if (ev.eventId) liveEventsByKey.set(ev.eventId, ev);
+        if (ev.gameId) liveEventsByKey.set(`gid:${ev.gameId}`, ev);
+      }
+    } catch {
+      // Fall back cleanly to local live_matches.json odds / estimates
+    }
+
+    const winProb =
+      typeof strategyWinProb === "number" && strategyWinProb > 0.05 && strategyWinProb < 1
+        ? strategyWinProb
+        : MARKET_BASELINE_PCT[market] / 100;
+
     const pool = buildMinOddCandidatePool(
       league,
       position,
       market,
       upcomingPositioned,
+      liveEventsByKey,
+      winProb,
     );
     if (pool.length > 0) {
-      // Pick minimum number of consecutive legs whose estimated combined odds reach targetMinOdd
+      // Pick highest-EV / best-fit legs whose combined real odds reach targetMinOdd
       let count = 0;
       let estProduct = 1;
       const maxLegs = Math.min(pool.length, 10);
@@ -1083,9 +1463,10 @@ async function bookForStrategy(
       let res = await bookVFootballSelections(
         pool.slice(0, count).map((p) => p.sel),
         region,
+        bookingOptions,
       );
 
-      // If real SportyBet odds came back slightly below targetMinOdd, add more legs (up to 2 quick retries)
+      // If real SportyBet odds came back slightly below targetMinOdd, add more highest-EV legs (up to 2 quick retries)
       for (
         let retry = 0;
         retry < 2 && res.ok && res.total_odds < targetMinOdd && count < maxLegs;
@@ -1098,6 +1479,7 @@ async function bookForStrategy(
         const nextRes = await bookVFootballSelections(
           pool.slice(0, count).map((p) => p.sel),
           region,
+          bookingOptions,
         );
         if (nextRes.ok) {
           res = nextRes;
@@ -1119,10 +1501,10 @@ async function bookForStrategy(
     upcomingPositioned,
   );
 
-  let res = await bookVFootballSelections(primary, region);
+  let res = await bookVFootballSelections(primary, region, bookingOptions);
   if (!res.ok && primary.length > 1) {
     // Retry single-leg fallback if multi-leg slip had one unavailable match
-    res = await bookVFootballSelections(fallback, region);
+    res = await bookVFootballSelections(fallback, region, bookingOptions);
   }
   return toLabBookingSnapshot(res, market, position);
 }
@@ -1149,6 +1531,7 @@ function upsertStrategyRecord(
   const existing = store.strategies[candidate.strategyId];
   if (existing) {
     const resetToday = existing.todayDate !== todayISO;
+    const hasSettledRealized = (existing.settledLegs ?? 0) > 0;
     const updated: StrategyRecord = {
       ...existing,
       name: candidate.name,
@@ -1169,6 +1552,11 @@ function upsertStrategyRecord(
         ? existing.reusedCount + 1
         : existing.reusedCount,
       lastBookedAt: options?.bookedAt ?? existing.lastBookedAt ?? null,
+      avgOdd: hasSettledRealized ? existing.avgOdd : candidate.avgOdd,
+      netProfitUnits: hasSettledRealized ? existing.netProfitUnits : candidate.netProfitUnits,
+      roiPct: hasSettledRealized ? existing.roiPct : candidate.roiPct,
+      evPct: hasSettledRealized ? existing.evPct : candidate.evPct,
+      wilsonLowerPct: candidate.wilsonLowerPct,
     };
     store.strategies[candidate.strategyId] = updated;
     return updated;
@@ -1197,6 +1585,13 @@ function upsertStrategyRecord(
     reusedCount: options?.incrementReused ? 1 : 0,
     lastBookedAt: options?.bookedAt ?? null,
     lastSettledAt: null,
+    settledLegs: 0,
+    wonLegs: 0,
+    avgOdd: candidate.avgOdd,
+    netProfitUnits: candidate.netProfitUnits,
+    roiPct: candidate.roiPct,
+    evPct: candidate.evPct,
+    wilsonLowerPct: candidate.wilsonLowerPct,
   };
   store.strategies[candidate.strategyId] = created;
   return created;
@@ -1315,8 +1710,6 @@ export function verifyAndSettleLabRuns(): VerifySettlementResult {
   }
 
   for (const run of store.runs) {
-    const allRunLegs: BookedLegWithStatus[] = [];
-
     for (const analysis of run.analyses) {
       const legs = analysis.booking?.legs ?? [];
       for (const leg of legs) {
@@ -1337,33 +1730,25 @@ export function verifyAndSettleLabRuns(): VerifySettlementResult {
             }
           }
         }
-        allRunLegs.push(leg);
       }
 
-      const nextAnalysisSettlement = computeSettlementForLegs(legs);
+      const nextAnalysisSettlement = computeSettlementForLegs(
+        legs,
+        analysis.booking?.total_odds,
+      );
       if (
         !analysis.settlement ||
         analysis.settlement.settledLegs !== nextAnalysisSettlement.settledLegs ||
         analysis.settlement.wonLegs !== nextAnalysisSettlement.wonLegs ||
-        analysis.settlement.status !== nextAnalysisSettlement.status
+        analysis.settlement.lostLegs !== nextAnalysisSettlement.lostLegs ||
+        analysis.settlement.status !== nextAnalysisSettlement.status ||
+        analysis.settlement.netProfitUnits !== nextAnalysisSettlement.netProfitUnits
       ) {
         analysis.settlement = nextAnalysisSettlement;
         dirty = true;
       }
 
-      // Count fully settled analysis exactly once toward strategy stats
-      if (
-        nextAnalysisSettlement.totalLegs > 0 &&
-        nextAnalysisSettlement.pendingLegs === 0 &&
-        !analysis.countedInStrategyStats
-      ) {
-        analysis.countedInStrategyStats = true;
-        newlySettledAnalyses++;
-        dirty = true;
-
-        const won100 =
-          nextAnalysisSettlement.wonLegs === nextAnalysisSettlement.totalLegs;
-
+      const ensureStrategyRecord = (): StrategyRecord => {
         let strat = store.strategies[analysis.strategyId];
         if (!strat) {
           strat = {
@@ -1389,42 +1774,118 @@ export function verifyAndSettleLabRuns(): VerifySettlementResult {
             reusedCount: 0,
             lastBookedAt: run.createdAt,
             lastSettledAt: nowISO,
+            settledLegs: 0,
+            wonLegs: 0,
           };
           store.strategies[analysis.strategyId] = strat;
         }
-
         if (strat.todayDate !== todayISO) {
           strat.todayDate = todayISO;
           strat.todayWins = 0;
           strat.todayRuns = 0;
           strat.todayWinRate = 0;
         }
+        return strat;
+      };
+
+      // Count settled booking code (strict full-code win: WON iff all legs win, LOST immediately if any leg loses)
+      if (
+        nextAnalysisSettlement.totalLegs > 0 &&
+        (nextAnalysisSettlement.status === "WON" ||
+          nextAnalysisSettlement.status === "LOST") &&
+        !analysis.countedInStrategyStats
+      ) {
+        analysis.countedInStrategyStats = true;
+        newlySettledAnalyses++;
+        dirty = true;
+
+        const wonFullCode = nextAnalysisSettlement.status === "WON";
+        const strat = ensureStrategyRecord();
+
+        const prevRuns = strat.allTimeRuns;
+        const prevNetProfit = prevRuns > 0 ? (strat.netProfitUnits ?? 0) : 0;
+        const prevOddSum = prevRuns > 0 ? (strat.avgOdd ?? 0) * prevRuns : 0;
+
+        const codeOdd =
+          analysis.booking.total_odds > 1
+            ? analysis.booking.total_odds
+            : (nextAnalysisSettlement.avgOdd ?? DEFAULT_MARKET_ODD[strat.market]);
+        const codeNet =
+          nextAnalysisSettlement.netProfitUnits ??
+          (wonFullCode ? Number((codeOdd - 1).toFixed(2)) : -1);
 
         strat.allTimeRuns += 1;
-        if (won100) strat.allTimeWins += 1;
+        if (wonFullCode) strat.allTimeWins += 1;
         strat.allTimeWinRate =
           strat.allTimeRuns > 0
             ? Number(((strat.allTimeWins / strat.allTimeRuns) * 100).toFixed(1))
             : 0;
 
+        const totalStratNet = prevNetProfit + codeNet;
+        const totalStratAvgOdd =
+          strat.allTimeRuns > 0
+            ? Number(((prevOddSum + codeOdd) / strat.allTimeRuns).toFixed(2))
+            : strat.avgOdd ?? DEFAULT_MARKET_ODD[strat.market];
+        const stratWilson = wilsonLowerBound(
+          strat.allTimeWins,
+          strat.allTimeRuns,
+          1.645,
+        );
+
+        strat.avgOdd = totalStratAvgOdd;
+        strat.netProfitUnits = Number(totalStratNet.toFixed(2));
+        strat.roiPct =
+          strat.allTimeRuns > 0
+            ? Number(((totalStratNet / strat.allTimeRuns) * 100).toFixed(1))
+            : 0;
+        strat.evPct =
+          strat.allTimeRuns > 0
+            ? Number(((stratWilson * totalStratAvgOdd - 1) * 100).toFixed(1))
+            : 0;
+        strat.wilsonLowerPct = Number((stratWilson * 100).toFixed(1));
+
         if (run.dayLabel === todayISO) {
           strat.todayRuns += 1;
-          if (won100) strat.todayWins += 1;
+          if (wonFullCode) strat.todayWins += 1;
           strat.todayWinRate =
             strat.todayRuns > 0
               ? Number(((strat.todayWins / strat.todayRuns) * 100).toFixed(1))
               : 0;
         }
 
-        strat.lastRunWorked100 = won100;
+        strat.lastRunWorked100 = wonFullCode;
         strat.lastSettledAt = nowISO;
       }
 
-      // Promote >= 80% settled bookings into elite80
+      // Always keep individual match/leg win counts accurate on strategy (even after code is marked LOST)
+      const prevCountedLegs = analysis.countedSettledLegs ?? 0;
+      const prevCountedWon = analysis.countedWonLegs ?? 0;
+      if (
+        nextAnalysisSettlement.settledLegs > prevCountedLegs ||
+        nextAnalysisSettlement.wonLegs > prevCountedWon
+      ) {
+        const deltaSettled = Math.max(
+          0,
+          nextAnalysisSettlement.settledLegs - prevCountedLegs,
+        );
+        const deltaWon = Math.max(
+          0,
+          nextAnalysisSettlement.wonLegs - prevCountedWon,
+        );
+        if (deltaSettled > 0 || deltaWon > 0) {
+          const strat = ensureStrategyRecord();
+          strat.settledLegs = (strat.settledLegs ?? 0) + deltaSettled;
+          strat.wonLegs = (strat.wonLegs ?? 0) + deltaWon;
+          analysis.countedSettledLegs = nextAnalysisSettlement.settledLegs;
+          analysis.countedWonLegs = nextAnalysisSettlement.wonLegs;
+          dirty = true;
+        }
+      }
+
+      // Promote strict full-code winners (100% of legs WON) into elite80
       if (
         nextAnalysisSettlement.totalLegs > 0 &&
-        nextAnalysisSettlement.pendingLegs === 0 &&
-        nextAnalysisSettlement.hitRatePct >= 80 &&
+        nextAnalysisSettlement.status === "WON" &&
         analysis.booking.ok &&
         analysis.booking.booking_code
       ) {
@@ -1437,7 +1898,7 @@ export function verifyAndSettleLabRuns(): VerifySettlementResult {
             strategyName: analysis.name,
             bookingCode: analysis.booking.booking_code,
             shareUrl: analysis.booking.share_url || "",
-            hitRatePct: nextAnalysisSettlement.hitRatePct,
+            hitRatePct: 100,
             wonLegs: nextAnalysisSettlement.wonLegs,
             totalLegs: nextAnalysisSettlement.totalLegs,
             totalOdds: analysis.booking.total_odds,
@@ -1454,12 +1915,16 @@ export function verifyAndSettleLabRuns(): VerifySettlementResult {
       }
     }
 
-    const nextRunSettlement = computeSettlementForLegs(allRunLegs);
+    const nextRunSettlement = computeRunSettlement(run.analyses);
     if (
       !run.settlement ||
       run.settlement.settledLegs !== nextRunSettlement.settledLegs ||
       run.settlement.wonLegs !== nextRunSettlement.wonLegs ||
-      run.settlement.status !== nextRunSettlement.status
+      run.settlement.lostLegs !== nextRunSettlement.lostLegs ||
+      run.settlement.codesWon !== nextRunSettlement.codesWon ||
+      run.settlement.codesLost !== nextRunSettlement.codesLost ||
+      run.settlement.status !== nextRunSettlement.status ||
+      run.settlement.netProfitUnits !== nextRunSettlement.netProfitUnits
     ) {
       run.settlement = nextRunSettlement;
       dirty = true;
@@ -1489,16 +1954,16 @@ export function verifyAndSettleLabRuns(): VerifySettlementResult {
 
 /**
  * Executes a FULL_5 Pattern Lab run:
- * 1. Verifies & settles pending runs first.
- * 2. Reuses up to 5 existing strategies where lastRunWorked100 === true (ranked by allTimeWins & todayWins).
- * 3. Fills remaining slots up to total = 5 with fresh top data-backed position analyses.
+ * 1. Verifies & settles pending runs first (serialized under in-process store lock).
+ * 2. Reuses up to 5 proven strategies that pass sample + positive EV/ROI reuse gates.
+ * 3. Fills remaining slots up to total = 5 with fresh top EV/ROI-ranked position analyses.
  * 4. Books real SportyBet booking codes for every analysis.
  */
 export async function runFullLab(
   region?: string,
   minOdd?: number | null,
 ): Promise<RunFullLabResult> {
-  const { store } = verifyAndSettleLabRuns();
+  const { store: initialStore } = await withLabStoreLock(() => verifyAndSettleLabRuns());
   const partitioned = loadPartitionedResults();
   const upcomingPositioned = getUpcomingPositioned();
   const nowISO = new Date().toISOString();
@@ -1508,14 +1973,15 @@ export async function runFullLab(
       ? Number(minOdd.toFixed(2))
       : null;
 
-  // 1. Collect winning strategies to reuse (up to 5)
-  const workingWinners = Object.values(store.strategies)
-    .filter((s) => s.lastRunWorked100)
+  // 1. Collect proven winning strategies eligible for reuse (up to 5)
+  const workingWinners = Object.values(initialStore.strategies)
+    .filter((s) => isStrategyEligibleForReuse(s))
     .sort(
       (a, b) =>
-        b.allTimeWins - a.allTimeWins ||
-        b.todayWins - a.todayWins ||
+        (b.evPct ?? 0) - (a.evPct ?? 0) ||
+        (b.roiPct ?? 0) - (a.roiPct ?? 0) ||
         b.allTimeWinRate - a.allTimeWinRate ||
+        b.allTimeWins - a.allTimeWins ||
         b.confidence - a.confidence,
     )
     .slice(0, 5);
@@ -1525,7 +1991,7 @@ export async function runFullLab(
   );
   const excludeIds = new Set(reusedCandidates.map((c) => c.strategyId));
 
-  // 2. Fill remaining slots up to 5 with fresh top data-backed candidates
+  // 2. Fill remaining slots up to 5 with fresh top EV/ROI-ranked candidates
   const neededFresh = Math.max(0, 5 - reusedCandidates.length);
   const freshCandidates =
     neededFresh > 0
@@ -1537,7 +2003,7 @@ export async function runFullLab(
     ...freshCandidates.map((c) => ({ candidate: c, reused: false })),
   ].slice(0, 5);
 
-  // 3. Book all 5 analyses in parallel for speed
+  // 3. Book all 5 analyses in parallel (shares 4s TTL fetchVFootballEvents cache)
   const bookings = await Promise.all(
     combined.map(({ candidate }) =>
       bookForStrategy(
@@ -1547,61 +2013,76 @@ export async function runFullLab(
         upcomingPositioned,
         region,
         cleanMinOdd,
+        candidate.wilsonLowerPct > 0 ? candidate.wilsonLowerPct / 100 : undefined,
+        candidate.name,
       ),
     ),
   );
 
-  const analyses: LabAnalysisItem[] = combined.map(({ candidate, reused }, idx) => {
-    upsertStrategyRecord(store, candidate, todayISO, {
-      incrementReused: reused,
-      bookedAt: nowISO,
+  // 4. Commit run & strategy updates atomically under the in-process store lock
+  return withLabStoreLock(() => {
+    const store = readLabStore();
+    const analyses: LabAnalysisItem[] = combined.map(({ candidate, reused }, idx) => {
+      upsertStrategyRecord(store, candidate, todayISO, {
+        incrementReused: reused,
+        bookedAt: nowISO,
+      });
+      const booking = bookings[idx];
+      const settlement = computeSettlementForLegs(
+        booking.legs,
+        booking.total_odds,
+      );
+      return {
+        id: `an_${idx + 1}`,
+        strategyId: candidate.strategyId,
+        name: candidate.name,
+        league: candidate.league,
+        position: candidate.position,
+        market: candidate.market,
+        timeframe: candidate.timeframe,
+        confidence: candidate.confidence,
+        sampleSize: candidate.sampleSize,
+        sequenceHda: candidate.sequenceHda,
+        rationale: candidate.rationale,
+        reusedFromWinner: reused,
+        timeframeStats: candidate.timeframeStats,
+        booking,
+        settlement,
+        countedInStrategyStats: false,
+        countedSettledLegs: 0,
+        countedWonLegs: 0,
+        avgOdd: candidate.avgOdd,
+        netProfitUnits: candidate.netProfitUnits,
+        roiPct: candidate.roiPct,
+        evPct: candidate.evPct,
+        wilsonLowerPct: candidate.wilsonLowerPct,
+      };
     });
-    const booking = bookings[idx];
-    const settlement = computeSettlementForLegs(booking.legs);
+
+    const run: LabRun = {
+      id: `lab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      mode: "FULL_5",
+      spec: cleanMinOdd ? `Min Odd >= ${cleanMinOdd}` : null,
+      minOdd: cleanMinOdd,
+      createdAt: nowISO,
+      dayLabel: todayISO,
+      analyses,
+      settlement: computeRunSettlement(analyses),
+    };
+
+    store.active = true;
+    store.activeSince = store.activeSince || nowISO;
+    store.lastUpdatedAt = nowISO;
+    store.runs = [run, ...store.runs].slice(0, MAX_RUNS);
+    writeLabStore(store);
+
     return {
-      id: `an_${idx + 1}`,
-      strategyId: candidate.strategyId,
-      name: candidate.name,
-      league: candidate.league,
-      position: candidate.position,
-      market: candidate.market,
-      timeframe: candidate.timeframe,
-      confidence: candidate.confidence,
-      sampleSize: candidate.sampleSize,
-      sequenceHda: candidate.sequenceHda,
-      rationale: candidate.rationale,
-      reusedFromWinner: reused,
-      timeframeStats: candidate.timeframeStats,
-      booking,
-      settlement,
-      countedInStrategyStats: false,
+      run,
+      reusedCount: reusedCandidates.length,
+      freshCount: freshCandidates.length,
+      store,
     };
   });
-
-  const allLegs = analyses.flatMap((a) => a.booking.legs);
-  const run: LabRun = {
-    id: `lab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    mode: "FULL_5",
-    spec: cleanMinOdd ? `Min Odd >= ${cleanMinOdd}` : null,
-    minOdd: cleanMinOdd,
-    createdAt: nowISO,
-    dayLabel: todayISO,
-    analyses,
-    settlement: computeSettlementForLegs(allLegs),
-  };
-
-  store.active = true;
-  store.activeSince = store.activeSince || nowISO;
-  store.lastUpdatedAt = nowISO;
-  store.runs = [run, ...store.runs].slice(0, MAX_RUNS);
-  writeLabStore(store);
-
-  return {
-    run,
-    reusedCount: reusedCandidates.length,
-    freshCount: freshCandidates.length,
-    store,
-  };
 }
 
 /**
@@ -1613,7 +2094,7 @@ export async function runScopedLab(
   region?: string,
   explicitMinOdd?: number | null,
 ): Promise<RunScopedLabResult> {
-  const { store: initialStore } = verifyAndSettleLabRuns();
+  const { store: initialStore } = await withLabStoreLock(() => verifyAndSettleLabRuns());
   const todayISO = toISODate(new Date());
   const parsedSpec = parseLabSpec(spec);
   const resolvedMinOdd =
@@ -1633,7 +2114,6 @@ export async function runScopedLab(
     autoFullRun = fullRes.run;
   }
 
-  const store = readLabStore();
   const partitioned = loadPartitionedResults();
   const upcomingPositioned = getUpcomingPositioned();
   const nowISO = new Date().toISOString();
@@ -1661,63 +2141,77 @@ export async function runScopedLab(
         upcomingPositioned,
         region,
         resolvedMinOdd,
+        c.wilsonLowerPct > 0 ? c.wilsonLowerPct / 100 : undefined,
+        c.name,
       ),
     ),
   );
 
-  const analyses: LabAnalysisItem[] = chosen.map((candidate, idx) => {
-    const existing = store.strategies[candidate.strategyId];
-    const reused = Boolean(existing?.lastRunWorked100);
-    upsertStrategyRecord(store, candidate, todayISO, {
-      incrementReused: reused,
-      bookedAt: nowISO,
+  return withLabStoreLock(() => {
+    const store = readLabStore();
+    const analyses: LabAnalysisItem[] = chosen.map((candidate, idx) => {
+      const existing = store.strategies[candidate.strategyId];
+      const reused = Boolean(existing && isStrategyEligibleForReuse(existing));
+      upsertStrategyRecord(store, candidate, todayISO, {
+        incrementReused: reused,
+        bookedAt: nowISO,
+      });
+      const booking = bookings[idx];
+      const settlement = computeSettlementForLegs(
+        booking.legs,
+        booking.total_odds,
+      );
+      return {
+        id: `an_${idx + 1}`,
+        strategyId: candidate.strategyId,
+        name: candidate.name,
+        league: candidate.league,
+        position: candidate.position,
+        market: candidate.market,
+        timeframe: candidate.timeframe,
+        confidence: candidate.confidence,
+        sampleSize: candidate.sampleSize,
+        sequenceHda: candidate.sequenceHda,
+        rationale: candidate.rationale,
+        reusedFromWinner: reused,
+        timeframeStats: candidate.timeframeStats,
+        booking,
+        settlement,
+        countedInStrategyStats: false,
+        countedSettledLegs: 0,
+        countedWonLegs: 0,
+        avgOdd: candidate.avgOdd,
+        netProfitUnits: candidate.netProfitUnits,
+        roiPct: candidate.roiPct,
+        evPct: candidate.evPct,
+        wilsonLowerPct: candidate.wilsonLowerPct,
+      };
     });
-    const booking = bookings[idx];
-    const settlement = computeSettlementForLegs(booking.legs);
+
+    const run: LabRun = {
+      id: `lab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      mode: "SCOPED",
+      spec: parsedSpec.raw || (resolvedMinOdd ? `Min Odd >= ${resolvedMinOdd}` : null),
+      minOdd: resolvedMinOdd,
+      createdAt: nowISO,
+      dayLabel: todayISO,
+      analyses,
+      settlement: computeRunSettlement(analyses),
+    };
+
+    store.active = true;
+    store.activeSince = store.activeSince || nowISO;
+    store.lastUpdatedAt = nowISO;
+    store.runs = [run, ...store.runs].slice(0, MAX_RUNS);
+    writeLabStore(store);
+
     return {
-      id: `an_${idx + 1}`,
-      strategyId: candidate.strategyId,
-      name: candidate.name,
-      league: candidate.league,
-      position: candidate.position,
-      market: candidate.market,
-      timeframe: candidate.timeframe,
-      confidence: candidate.confidence,
-      sampleSize: candidate.sampleSize,
-      sequenceHda: candidate.sequenceHda,
-      rationale: candidate.rationale,
-      reusedFromWinner: reused,
-      timeframeStats: candidate.timeframeStats,
-      booking,
-      settlement,
-      countedInStrategyStats: false,
+      run,
+      autoFullRun,
+      parsedSpec,
+      store,
     };
   });
-
-  const allLegs = analyses.flatMap((a) => a.booking.legs);
-  const run: LabRun = {
-    id: `lab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    mode: "SCOPED",
-    spec: parsedSpec.raw || (resolvedMinOdd ? `Min Odd >= ${resolvedMinOdd}` : null),
-    minOdd: resolvedMinOdd,
-    createdAt: nowISO,
-    dayLabel: todayISO,
-    analyses,
-    settlement: computeSettlementForLegs(allLegs),
-  };
-
-  store.active = true;
-  store.activeSince = store.activeSince || nowISO;
-  store.lastUpdatedAt = nowISO;
-  store.runs = [run, ...store.runs].slice(0, MAX_RUNS);
-  writeLabStore(store);
-
-  return {
-    run,
-    autoFullRun,
-    parsedSpec,
-    store,
-  };
 }
 
 /**
@@ -1734,19 +2228,19 @@ export async function reuseStrategyAndBook(
     return { ok: false, error: "strategyId is required." };
   }
 
-  const { store } = verifyAndSettleLabRuns();
+  const { store: initialStore } = await withLabStoreLock(() => verifyAndSettleLabRuns());
   const partitioned = loadPartitionedResults();
   const upcomingPositioned = getUpcomingPositioned();
   const todayISO = partitioned.todayISO;
   const nowISO = new Date().toISOString();
 
-  let target = store.strategies[key];
+  let target = initialStore.strategies[key];
   if (!target) {
-    const eliteMatch = store.elite80.find(
+    const eliteMatch = initialStore.elite80.find(
       (e) => e.strategyId === key || e.bookingCode.toUpperCase() === key.toUpperCase(),
     );
     if (eliteMatch) {
-      target = store.strategies[eliteMatch.strategyId] ?? {
+      target = initialStore.strategies[eliteMatch.strategyId] ?? {
         id: eliteMatch.strategyId,
         name: eliteMatch.strategyName,
         league: eliteMatch.league,
@@ -1784,65 +2278,80 @@ export async function reuseStrategyAndBook(
     target.timeframe,
   );
 
-  const strategy = upsertStrategyRecord(store, refreshed, todayISO, {
-    incrementReused: true,
-    bookedAt: nowISO,
-  });
-
   const cleanMinOdd =
     typeof minOdd === "number" && Number.isFinite(minOdd) && minOdd > 1.01
       ? Number(minOdd.toFixed(2))
       : null;
 
   const booking = await bookForStrategy(
-    strategy.league,
-    strategy.position,
-    strategy.market,
+    refreshed.league,
+    refreshed.position,
+    refreshed.market,
     upcomingPositioned,
     region,
     cleanMinOdd,
+    refreshed.wilsonLowerPct > 0 ? refreshed.wilsonLowerPct / 100 : undefined,
+    refreshed.name,
   );
 
-  const settlement = computeSettlementForLegs(booking.legs);
-  const analysis: LabAnalysisItem = {
-    id: "an_1",
-    strategyId: strategy.id,
-    name: strategy.name,
-    league: strategy.league,
-    position: strategy.position,
-    market: strategy.market,
-    timeframe: strategy.timeframe,
-    confidence: strategy.confidence,
-    sampleSize: strategy.sampleSize,
-    sequenceHda: strategy.sequenceHda,
-    rationale: strategy.rationale,
-    reusedFromWinner: true,
-    timeframeStats: refreshed.timeframeStats,
-    booking,
-    settlement,
-    countedInStrategyStats: false,
-  };
+  return withLabStoreLock(() => {
+    const store = readLabStore();
+    const strategy = upsertStrategyRecord(store, refreshed, todayISO, {
+      incrementReused: true,
+      bookedAt: nowISO,
+    });
 
-  const run: LabRun = {
-    id: `lab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    mode: "SCOPED",
-    spec: `reuse:${strategy.id}`,
-    createdAt: nowISO,
-    dayLabel: todayISO,
-    analyses: [analysis],
-    settlement,
-  };
+    const settlement = computeSettlementForLegs(
+      booking.legs,
+      booking.total_odds,
+    );
+    const analysis: LabAnalysisItem = {
+      id: "an_1",
+      strategyId: strategy.id,
+      name: strategy.name,
+      league: strategy.league,
+      position: strategy.position,
+      market: strategy.market,
+      timeframe: strategy.timeframe,
+      confidence: strategy.confidence,
+      sampleSize: strategy.sampleSize,
+      sequenceHda: strategy.sequenceHda,
+      rationale: strategy.rationale,
+      reusedFromWinner: true,
+      timeframeStats: refreshed.timeframeStats,
+      booking,
+      settlement,
+      countedInStrategyStats: false,
+      countedSettledLegs: 0,
+      countedWonLegs: 0,
+      avgOdd: refreshed.avgOdd,
+      netProfitUnits: refreshed.netProfitUnits,
+      roiPct: refreshed.roiPct,
+      evPct: refreshed.evPct,
+      wilsonLowerPct: refreshed.wilsonLowerPct,
+    };
 
-  store.lastUpdatedAt = nowISO;
-  store.runs = [run, ...store.runs].slice(0, MAX_RUNS);
-  writeLabStore(store);
+    const run: LabRun = {
+      id: `lab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      mode: "SCOPED",
+      spec: `reuse:${strategy.id}`,
+      createdAt: nowISO,
+      dayLabel: todayISO,
+      analyses: [analysis],
+      settlement: computeRunSettlement([analysis]),
+    };
 
-  return {
-    ok: true,
-    run,
-    analysis,
-    strategy,
-  };
+    store.lastUpdatedAt = nowISO;
+    store.runs = [run, ...store.runs].slice(0, MAX_RUNS);
+    writeLabStore(store);
+
+    return {
+      ok: true,
+      run,
+      analysis,
+      strategy,
+    };
+  });
 }
 
 export function deactivateLab(): LabStore {
@@ -1864,6 +2373,8 @@ export function getLabDashboardData(): LabDashboardPayload {
 
   const byAllTime = [...allStrategies].sort(
     (a, b) =>
+      (b.evPct ?? 0) - (a.evPct ?? 0) ||
+      (b.roiPct ?? 0) - (a.roiPct ?? 0) ||
       b.allTimeWins - a.allTimeWins ||
       b.allTimeWinRate - a.allTimeWinRate ||
       b.confidence - a.confidence,
@@ -1873,21 +2384,52 @@ export function getLabDashboardData(): LabDashboardPayload {
     (a, b) =>
       b.todayWins - a.todayWins ||
       b.todayWinRate - a.todayWinRate ||
+      (b.evPct ?? 0) - (a.evPct ?? 0) ||
       b.confidence - a.confidence,
   );
 
-  const working100 = byAllTime.filter((s) => s.lastRunWorked100);
+  const working100 = byAllTime.filter((s) => isStrategyEligibleForReuse(s));
 
   let settledLegs = 0;
   let wonLegs = 0;
   let lostLegs = 0;
   let pendingLegs = 0;
+  let totalLegs = 0;
+  let codesWon = 0;
+  let codesLost = 0;
+  let codesPending = 0;
+  let totalCodes = 0;
+  let totalNetProfit = 0;
+  let totalWeightedOdd = 0;
   for (const run of store.runs) {
-    settledLegs += run.settlement?.settledLegs ?? 0;
-    wonLegs += run.settlement?.wonLegs ?? 0;
-    lostLegs += run.settlement?.lostLegs ?? 0;
-    pendingLegs += run.settlement?.pendingLegs ?? 0;
+    const rs = run.settlement;
+    if (!rs) continue;
+    settledLegs += rs.settledLegs ?? 0;
+    wonLegs += rs.wonLegs ?? 0;
+    lostLegs += rs.lostLegs ?? 0;
+    pendingLegs += rs.pendingLegs ?? 0;
+    totalLegs += rs.totalLegs ?? 0;
+    codesWon += rs.codesWon ?? 0;
+    codesLost += rs.codesLost ?? 0;
+    codesPending += rs.codesPending ?? 0;
+    totalCodes += rs.totalCodes ?? 0;
+    const runSettledCodes = (rs.codesWon ?? 0) + (rs.codesLost ?? 0);
+    totalNetProfit += rs.netProfitUnits ?? 0;
+    totalWeightedOdd += (rs.avgOdd ?? 0) * runSettledCodes;
   }
+  const settledCodes = codesWon + codesLost;
+  const codeWinRatePct =
+    settledCodes > 0 ? Number(((codesWon / settledCodes) * 100).toFixed(1)) : 0;
+  const overallAvgOdd =
+    settledCodes > 0 ? Number((totalWeightedOdd / settledCodes).toFixed(2)) : 0;
+  const overallNetProfitUnits = Number(totalNetProfit.toFixed(2));
+  const overallRoiPct =
+    settledCodes > 0 ? Number(((totalNetProfit / settledCodes) * 100).toFixed(1)) : 0;
+  const overallWilson = wilsonLowerBound(codesWon, settledCodes, 1.645);
+  const overallEvPct =
+    settledCodes > 0 && overallAvgOdd > 0
+      ? Number(((overallWilson * overallAvgOdd - 1) * 100).toFixed(1))
+      : 0;
 
   const todayWins = allStrategies.reduce((acc, s) => acc + s.todayWins, 0);
   const todayRuns = allStrategies.reduce((acc, s) => acc + s.todayRuns, 0);
@@ -1932,6 +2474,13 @@ export function getLabDashboardData(): LabDashboardPayload {
       totalStrategies: allStrategies.length,
       activeWinners100Count: working100.length,
       elite80Count: store.elite80.length,
+      codesWon,
+      codesLost,
+      codesPending,
+      totalCodes,
+      codeWinRatePct,
+      matchesWon: wonLegs,
+      matchesTotal: totalLegs,
       settledLegs,
       wonLegs,
       lostLegs,
@@ -1942,6 +2491,10 @@ export function getLabDashboardData(): LabDashboardPayload {
       todayRuns,
       todayWinRatePct:
         todayRuns > 0 ? Number(((todayWins / todayRuns) * 100).toFixed(1)) : 0,
+      avgOdd: overallAvgOdd,
+      netProfitUnits: overallNetProfitUnits,
+      roiPct: overallRoiPct,
+      evPct: overallEvPct,
     },
     runs: store.runs,
     rankings: {

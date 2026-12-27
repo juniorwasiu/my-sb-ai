@@ -15,38 +15,75 @@ export function LabStatusPill() {
 
   React.useEffect(() => {
     let cancelled = false;
+    let inFlight = false;
+    let timer: number | null = null;
 
     async function fetchLabStatus() {
+      if (inFlight || cancelled) return;
+      inFlight = true;
       try {
-        const res = await fetch("/api/lab", { cache: "no-store" });
+        const res = await fetch("/api/lab?summary=1", { cache: "no-store" });
         if (!res.ok) return;
         const data = (await res.json()) as {
           active?: boolean;
+          elite80Count?: number;
           summary?: { elite80Count?: number };
           elite80?: unknown[];
         };
         if (cancelled) return;
         const active = Boolean(data.active);
         const elite80Count =
-          typeof data.summary?.elite80Count === "number"
-            ? data.summary.elite80Count
-            : Array.isArray(data.elite80)
-              ? data.elite80.length
-              : 0;
+          typeof data.elite80Count === "number"
+            ? data.elite80Count
+            : typeof data.summary?.elite80Count === "number"
+              ? data.summary.elite80Count
+              : Array.isArray(data.elite80)
+                ? data.elite80.length
+                : 0;
         setState({ active, elite80Count });
       } catch {
         // Silently ignore transient network errors
+      } finally {
+        inFlight = false;
       }
     }
 
-    void fetchLabStatus();
-    const timer = window.setInterval(() => {
+    function startPolling() {
+      if (timer !== null) return;
+      timer = window.setInterval(() => {
+        if (!document.hidden) {
+          void fetchLabStatus();
+        }
+      }, POLL_INTERVAL_MS);
+    }
+
+    function stopPolling() {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    }
+
+    function handleVisibilityChange() {
+      if (document.hidden) {
+        stopPolling();
+      } else {
+        void fetchLabStatus();
+        startPolling();
+      }
+    }
+
+    if (!document.hidden) {
       void fetchLabStatus();
-    }, POLL_INTERVAL_MS);
+      startPolling();
+    }
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stopPolling();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, []);
 
@@ -57,12 +94,10 @@ export function LabStatusPill() {
   return (
     <Link
       href="/lab"
-      target="_blank"
-      rel="noopener noreferrer"
       title={
         state.elite80Count > 0
-          ? `Pattern Lab is active with ${state.elite80Count} settled 80%+ winner(s). Open /lab in a new tab.`
-          : "Pattern Lab is active. Open /lab in a new tab."
+          ? `Pattern Lab is active with ${state.elite80Count} settled 80%+ winner(s). Open Pattern Lab.`
+          : "Pattern Lab is active. Open Pattern Lab."
       }
       className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] font-medium text-emerald-700 transition-colors hover:bg-emerald-500/20 dark:text-emerald-300"
     >

@@ -1,6 +1,9 @@
 import { frontendTools } from "@assistant-ui/ai-sdk";
 import { type JSONSchema7, safeValidateUIMessages, type UIMessage } from "ai";
-import type { ProviderId } from "@/lib/models";
+import {
+  resolveModelWithFamilyFallback,
+  type ProviderId,
+} from "@/lib/models";
 
 export interface AttachedSavedNote {
   id: string;
@@ -8,6 +11,9 @@ export interface AttachedSavedNote {
   dayLabel: string;
   content: string;
 }
+
+const MAX_ATTACHED_TOTAL_CHARS = 16_000;
+const MAX_ATTACHED_PER_NOTE = 4_000;
 
 // The body comes from the browser, so check its shape before using it.
 export async function readChatRequest(req: Request) {
@@ -32,28 +38,44 @@ export async function readChatRequest(req: Request) {
   if (!validated.success) {
     return { error: `Invalid messages: ${validated.error.message}` };
   }
-  const cleanAttached: AttachedSavedNote[] = Array.isArray(attachedResponses)
-    ? attachedResponses
-        .filter(
-          (n): n is Record<string, unknown> =>
-            typeof n === "object" && n !== null,
-        )
-        .map((n) => ({
-          id: String(n.id ?? ""),
-          title: String(n.title ?? ""),
-          dayLabel: String(n.dayLabel ?? ""),
-          content: String(n.content ?? "").slice(0, 8000),
-        }))
-        .filter((n) => n.content.length > 0)
-        .slice(0, 8)
-    : [];
+
+  // Cap total attachedResponses budget to 16,000 chars across all notes.
+  const cleanAttached: AttachedSavedNote[] = [];
+  if (Array.isArray(attachedResponses)) {
+    let remainingBudget = MAX_ATTACHED_TOTAL_CHARS;
+    for (const raw of attachedResponses.slice(0, 8)) {
+      if (remainingBudget <= 0) break;
+      if (typeof raw !== "object" || raw === null) continue;
+      const n = raw as Record<string, unknown>;
+      const rawContent = String(n.content ?? "").trim();
+      if (!rawContent) continue;
+      const cap = Math.min(MAX_ATTACHED_PER_NOTE, remainingBudget);
+      const content = rawContent.slice(0, cap);
+      remainingBudget -= content.length;
+      cleanAttached.push({
+        id: String(n.id ?? ""),
+        title: String(n.title ?? ""),
+        dayLabel: String(n.dayLabel ?? ""),
+        content,
+      });
+    }
+  }
+
+  // Validate provider against PROVIDERS and keep invalid/missing model IDs
+  // within the SAME provider / model family. Defaults to google/gemini-2.5-flash-lite
+  // ONLY when no valid provider is supplied at all.
+  const resolved = resolveModelWithFamilyFallback(
+    typeof provider === "string" ? provider : undefined,
+    typeof model === "string" ? model : undefined,
+  );
+
   try {
     return {
       messages: validated.data,
       system,
-      provider:
-        typeof provider === "string" ? (provider as ProviderId) : "openai",
-      model: typeof model === "string" && model.trim() ? model.trim() : "gpt-4o-mini",
+      provider: resolved.provider as ProviderId,
+      model: resolved.model,
+      fallbackModels: resolved.fallbacks,
       apiKey: typeof apiKey === "string" ? apiKey.trim() : "",
       baseUrl: typeof baseUrl === "string" ? baseUrl.trim() : "",
       attachedResponses: cleanAttached,

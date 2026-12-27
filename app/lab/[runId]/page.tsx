@@ -13,15 +13,19 @@ import {
   ExternalLink,
   FlaskConical,
   Loader2,
+  Mail,
   RefreshCw,
   Repeat,
+  Send,
   ShieldCheck,
   Sparkles,
   Ticket,
+  X,
   XCircle,
 } from "lucide-react";
 import { AppNav, MobileBottomNav } from "@/components/app-nav";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import type {
   BookedLegWithStatus,
   LabAnalysisItem,
@@ -44,6 +48,88 @@ const TIMEFRAME_LABELS: Record<LabTimeframe, string> = {
   all_7d: "All 7 Days",
 };
 
+interface OptionalEvRoiFields {
+  roiPct?: number;
+  netProfitUnits?: number;
+  avgOdd?: number;
+  evPct?: number;
+}
+
+const LAST_EMAIL_STORAGE_KEY = "my_ai_last_email_recipient";
+
+function readFiniteNumber(obj: unknown, key: keyof OptionalEvRoiFields): number | null {
+  if (!obj || typeof obj !== "object") return null;
+  const val = (obj as Record<string, unknown>)[key];
+  return typeof val === "number" && Number.isFinite(val) ? val : null;
+}
+
+function computeLegMetricsFallback(
+  legs?: Array<{ status?: string; odd?: number }>,
+): OptionalEvRoiFields {
+  if (!Array.isArray(legs) || legs.length === 0) return {};
+  let settled = 0;
+  let profit = 0;
+  let oddSum = 0;
+  for (const leg of legs) {
+    if (leg.status !== "WON" && leg.status !== "LOST") continue;
+    const odd = typeof leg.odd === "number" && Number.isFinite(leg.odd) && leg.odd > 0 ? leg.odd : 1;
+    settled += 1;
+    oddSum += odd;
+    profit += leg.status === "WON" ? odd - 1 : -1;
+  }
+  if (settled === 0) return {};
+  return {
+    netProfitUnits: Number(profit.toFixed(2)),
+    roiPct: Number(((profit / settled) * 100).toFixed(1)),
+    avgOdd: Number((oddSum / settled).toFixed(2)),
+  };
+}
+
+function extractEvRoi(
+  primary?: unknown,
+  secondary?: unknown,
+  fallbackLegs?: Array<{ status?: string; odd?: number }>,
+): OptionalEvRoiFields {
+  const computed = computeLegMetricsFallback(fallbackLegs);
+  const roiPct =
+    readFiniteNumber(primary, "roiPct") ??
+    readFiniteNumber(secondary, "roiPct") ??
+    computed.roiPct;
+  const netProfitUnits =
+    readFiniteNumber(primary, "netProfitUnits") ??
+    readFiniteNumber(secondary, "netProfitUnits") ??
+    computed.netProfitUnits;
+  const avgOdd =
+    readFiniteNumber(primary, "avgOdd") ??
+    readFiniteNumber(secondary, "avgOdd") ??
+    computed.avgOdd;
+  const evPct =
+    readFiniteNumber(primary, "evPct") ??
+    readFiniteNumber(secondary, "evPct") ??
+    undefined;
+  return { roiPct, netProfitUnits, avgOdd, evPct };
+}
+
+function formatSignedPct(val: number): string {
+  const fixed = Math.abs(val) >= 100 ? val.toFixed(0) : val.toFixed(1);
+  return val > 0 ? `+${fixed}%` : `${fixed}%`;
+}
+
+function formatSignedUnits(val: number): string {
+  const fixed = val.toFixed(2);
+  return val > 0 ? `+${fixed}u` : `${fixed}u`;
+}
+
+function getProfitBadgeClass(val: number): string {
+  if (val > 0) {
+    return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400";
+  }
+  if (val < 0) {
+    return "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400";
+  }
+  return "border-zinc-200 bg-muted/40 text-muted-foreground dark:border-zinc-800";
+}
+
 function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return "-";
   const d = new Date(iso);
@@ -60,6 +146,35 @@ function formatDateTime(iso: string | null | undefined): string {
 function getShortLeague(league: string): string {
   if (league === "ALL") return "ALL Leagues";
   return league.replace(/\s*-\s*Virtual$/i, "");
+}
+
+function getFullCodeStatus(settlement: SettlementSummary): {
+  label: "CODE WON" | "CODE LOST" | "PENDING";
+  badgeClass: string;
+} {
+  if (settlement.lostLegs > 0) {
+    return {
+      label: "CODE LOST",
+      badgeClass:
+        "border-rose-500/30 bg-rose-500/15 text-rose-700 dark:text-rose-400",
+    };
+  }
+  if (
+    settlement.totalLegs > 0 &&
+    settlement.wonLegs === settlement.totalLegs &&
+    settlement.pendingLegs === 0
+  ) {
+    return {
+      label: "CODE WON",
+      badgeClass:
+        "border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
+    };
+  }
+  return {
+    label: "PENDING",
+    badgeClass:
+      "border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-400",
+  };
 }
 
 function getSettlementBadgeClass(status: SettlementSummary["status"]): string {
@@ -114,6 +229,22 @@ export default function LabRunDetailPage() {
   const [reuseResults, setReuseResults] = React.useState<
     Record<string, ReuseResultState>
   >({});
+  const [emailOpen, setEmailOpen] = React.useState(false);
+  const [emailTo, setEmailTo] = React.useState("");
+  const [sendingEmail, setSendingEmail] = React.useState(false);
+  const [emailFeedback, setEmailFeedback] = React.useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
+
+  React.useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(LAST_EMAIL_STORAGE_KEY);
+      if (saved) setEmailTo(saved);
+    } catch {
+      // localStorage may be unavailable
+    }
+  }, []);
 
   const fetchRun = React.useCallback(async () => {
     if (!runId) return;
@@ -242,51 +373,188 @@ export default function LabRunDetailPage() {
     }
   };
 
+  const handleSendEmailRun = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!run) return;
+    const recipient = emailTo.trim();
+    if (!recipient || !recipient.includes("@")) {
+      setEmailFeedback({
+        type: "error",
+        message: "Please enter a valid recipient email address.",
+      });
+      return;
+    }
+
+    setSendingEmail(true);
+    setEmailFeedback(null);
+
+    try {
+      try {
+        window.localStorage.setItem(LAST_EMAIL_STORAGE_KEY, recipient);
+      } catch {
+        // Ignore storage errors
+      }
+
+      const runLegs = run.analyses.flatMap((a) => a.booking.legs);
+      const metrics = extractEvRoi(run.settlement, run, runLegs);
+      const firstBooked = run.analyses.find((a) => a.booking.booking_code);
+
+      const lines: string[] = [
+        `Pattern Lab Run Summary: ${run.id}`,
+        `Mode: ${run.mode}${run.spec ? ` | Spec: ${run.spec}` : ""}`,
+        `Date: ${run.dayLabel || formatDateTime(run.createdAt)}`,
+        `Settlement: ${run.settlement.status} (${run.settlement.hitRatePct}% hit rate, ${run.settlement.wonLegs}W / ${run.settlement.lostLegs}L / ${run.settlement.pendingLegs}P)`,
+      ];
+
+      const metricParts: string[] = [];
+      if (typeof metrics.roiPct === "number") {
+        metricParts.push(`ROI: ${formatSignedPct(metrics.roiPct)}`);
+      }
+      if (typeof metrics.netProfitUnits === "number") {
+        metricParts.push(`Net Profit: ${formatSignedUnits(metrics.netProfitUnits)}`);
+      }
+      if (typeof metrics.avgOdd === "number") {
+        metricParts.push(`Avg Odd: ${metrics.avgOdd.toFixed(2)}`);
+      }
+      if (typeof metrics.evPct === "number") {
+        metricParts.push(`EV: ${formatSignedPct(metrics.evPct)}`);
+      }
+      if (metricParts.length > 0) {
+        lines.push(`Performance: ${metricParts.join(" | ")}`);
+      }
+
+      lines.push("", "Analyses and Booking Codes:");
+
+      run.analyses.forEach((a, idx) => {
+        const codePart = a.booking.booking_code
+          ? `Booking Code: ${a.booking.booking_code} (Total Odds ${a.booking.total_odds.toFixed(2)})`
+          : "Booking Code: Unavailable";
+        lines.push(
+          `${idx + 1}. ${a.name} (${getShortLeague(a.league)}, Pos #${a.position}, Market: ${a.market})`,
+        );
+        lines.push(
+          `   Status: ${a.settlement.status} (${a.settlement.hitRatePct}%) | Confidence: ${a.confidence}% | ${codePart}`,
+        );
+        if (a.booking.share_url) {
+          lines.push(`   SportyBet Link: ${a.booking.share_url}`);
+        }
+      });
+
+      const res = await fetch("/api/email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          to: recipient,
+          subject: `Pattern Lab Run ${run.id} | ${run.settlement.status} (${run.settlement.hitRatePct}%)`,
+          subtitle: `${run.mode}${run.spec ? ` (${run.spec})` : ""} | ${run.analyses.length} analyses`,
+          content: lines.join("\n"),
+          bookingCode: firstBooked?.booking.booking_code ?? undefined,
+          ctaLabel: firstBooked?.booking.share_url
+            ? "Open SportyBet Slip"
+            : undefined,
+          ctaUrl: firstBooked?.booking.share_url ?? undefined,
+        }),
+      });
+
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+      };
+
+      if (!res.ok || !json.ok) {
+        setEmailFeedback({
+          type: "error",
+          message: json.error || "Could not send email for this run.",
+        });
+        return;
+      }
+
+      setEmailFeedback({
+        type: "success",
+        message: `Run summary sent to ${recipient}.`,
+      });
+    } catch {
+      setEmailFeedback({
+        type: "error",
+        message: "Network error while sending run summary email.",
+      });
+    } finally {
+      setSendingEmail(false);
+    }
+  };
+
   const reusedCount = run
     ? run.analyses.filter((a) => a.reusedFromWinner).length
     : 0;
   const freshCount = run ? run.analyses.length - reusedCount : 0;
+  const runAllLegs = React.useMemo(
+    () => (run ? run.analyses.flatMap((a) => a.booking.legs) : []),
+    [run],
+  );
+  const runMetrics = React.useMemo(
+    () => (run ? extractEvRoi(run.settlement, run, runAllLegs) : {}),
+    [run, runAllLegs],
+  );
 
   return (
-    <div className="flex min-h-dvh flex-col bg-background text-foreground">
+    <div className="flex min-h-dvh flex-col overflow-x-hidden bg-background pb-20 text-foreground md:pb-6">
       {/* Header */}
-      <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b bg-background/95 px-3 py-2.5 backdrop-blur sm:px-4 sm:py-3">
-        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+      <header className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b bg-background/95 px-3 py-2.5 backdrop-blur sm:px-4 sm:py-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
           <Link
             href="/lab"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
-            <ArrowLeft className="size-3.5" />
-            <span>Pattern Lab</span>
+            <ArrowLeft className="size-3.5 shrink-0" />
+            <span className="truncate">Pattern Lab</span>
           </Link>
-          <div className="min-w-0 truncate font-mono text-xs font-semibold sm:text-sm">
+          <div
+            title={runId || "Run Detail"}
+            className="min-w-0 truncate font-mono text-xs font-semibold sm:text-sm"
+          >
             {runId || "Run Detail"}
           </div>
-          <div className="hidden md:block">
+          <div className="hidden md:flex">
             <AppNav />
           </div>
         </div>
 
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => void handleVerifyNow()}
-          disabled={verifying}
-          className="h-8 gap-1.5 px-2.5 text-xs"
-        >
-          {verifying ? (
-            <Loader2 className="size-3.5 animate-spin" />
-          ) : (
-            <RefreshCw className="size-3.5" />
+        <div className="flex shrink-0 items-center gap-1.5">
+          {run && (
+            <Button
+              type="button"
+              variant={emailOpen ? "default" : "outline"}
+              size="sm"
+              onClick={() => {
+                setEmailOpen((prev) => !prev);
+                setEmailFeedback(null);
+              }}
+              className="h-9 shrink-0 gap-1.5 px-2.5 text-xs"
+            >
+              <Mail className="size-3.5" />
+              <span className="hidden sm:inline">Email Run</span>
+            </Button>
           )}
-          <span>Verify Now</span>
-        </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void handleVerifyNow()}
+            disabled={verifying}
+            className="h-9 shrink-0 gap-1.5 px-2.5 text-xs"
+          >
+            {verifying ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="size-3.5" />
+            )}
+            <span>Verify Now</span>
+          </Button>
+        </div>
       </header>
 
-      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 overflow-x-hidden px-3 py-4 pb-20 sm:px-4 md:pb-6">
+      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 overflow-x-hidden px-3 py-4 sm:px-4">
         {loading ? (
           <div className="rounded-xl border bg-card p-8 text-center text-sm text-muted-foreground">
             Loading Pattern Lab run...
@@ -300,8 +568,6 @@ export default function LabRunDetailPage() {
             </p>
             <Link
               href="/lab"
-              target="_blank"
-              rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground"
             >
               <ArrowLeft className="size-3.5" />
@@ -311,9 +577,9 @@ export default function LabRunDetailPage() {
         ) : (
           <>
             {/* Run Hero Card */}
-            <section className="rounded-2xl border border-slate-200 bg-card p-4 shadow-md shadow-slate-900/5 sm:p-5 dark:border-slate-800 dark:shadow-black/25">
+            <section className="min-w-0 rounded-2xl border border-zinc-200 bg-card p-4 shadow-sm sm:p-5 dark:border-zinc-800">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                <div className="flex flex-col gap-1.5">
+                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span
                       className={`rounded-md px-2 py-0.5 font-mono text-xs font-bold ${
@@ -325,7 +591,7 @@ export default function LabRunDetailPage() {
                       {run.mode}
                     </span>
                     {run.spec && (
-                      <span className="rounded-md border bg-muted/50 px-2 py-0.5 text-xs font-medium">
+                      <span className="max-w-full break-words rounded-md border bg-muted/50 px-2 py-0.5 text-xs font-medium">
                         Spec: {run.spec}
                       </span>
                     )}
@@ -336,13 +602,13 @@ export default function LabRunDetailPage() {
                     </span>
                   </div>
 
-                  <h1 className="font-mono text-base font-bold sm:text-lg">
+                  <h1 className="min-w-0 break-all font-mono text-base font-bold sm:text-lg">
                     {run.id}
                   </h1>
 
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                     <span className="inline-flex items-center gap-1">
-                      <Calendar className="size-3.5" />
+                      <Calendar className="size-3.5 shrink-0" />
                       {run.dayLabel || formatDateTime(run.createdAt)}
                     </span>
                     <span>
@@ -352,49 +618,180 @@ export default function LabRunDetailPage() {
                   </div>
                 </div>
 
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => void handleVerifyNow()}
-                  disabled={verifying}
-                  className="h-9 shrink-0 gap-1.5 text-xs font-semibold"
-                >
-                  {verifying ? (
-                    <Loader2 className="size-3.5 animate-spin" />
-                  ) : (
-                    <RefreshCw className="size-3.5" />
-                  )}
-                  <span>Verify Now</span>
-                </Button>
+                <div className="flex w-full flex-col gap-2 sm:w-auto sm:shrink-0 sm:flex-row sm:items-center">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={emailOpen ? "secondary" : "outline"}
+                    onClick={() => {
+                      setEmailOpen((prev) => !prev);
+                      setEmailFeedback(null);
+                    }}
+                    className="h-10 w-full shrink-0 gap-1.5 text-xs font-semibold sm:h-9 sm:w-auto"
+                  >
+                    <Mail className="size-3.5" />
+                    <span>Email Run</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => void handleVerifyNow()}
+                    disabled={verifying}
+                    className="h-10 w-full shrink-0 gap-1.5 text-xs font-semibold sm:h-9 sm:w-auto"
+                  >
+                    {verifying ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="size-3.5" />
+                    )}
+                    <span>Verify Now</span>
+                  </Button>
+                </div>
               </div>
 
+              {emailOpen && (
+                <form
+                  onSubmit={(e) => void handleSendEmailRun(e)}
+                  className="mt-3 flex flex-col gap-2 rounded-xl border border-zinc-200 bg-muted/30 p-3 dark:border-zinc-800"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-foreground">
+                      Email this run summary and booking codes
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setEmailOpen(false)}
+                      className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                      aria-label="Close email form"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <Input
+                      type="email"
+                      value={emailTo}
+                      onChange={(e) => setEmailTo(e.target.value)}
+                      placeholder="Recipient email (e.g. you@example.com)"
+                      className="h-9 flex-1 text-xs"
+                      disabled={sendingEmail}
+                      required
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={sendingEmail || !emailTo.trim()}
+                      className="h-9 w-full shrink-0 gap-1.5 text-xs font-semibold sm:w-auto"
+                    >
+                      {sendingEmail ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : (
+                        <Send className="size-3.5" />
+                      )}
+                      <span>{sendingEmail ? "Sending..." : "Send Email"}</span>
+                    </Button>
+                  </div>
+                  {emailFeedback && (
+                    <div
+                      className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
+                        emailFeedback.type === "success"
+                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300"
+                          : "border-red-500/30 bg-red-500/10 text-red-800 dark:text-red-300"
+                      }`}
+                    >
+                      {emailFeedback.type === "success" ? (
+                        <CheckCircle2 className="size-3.5 shrink-0" />
+                      ) : (
+                        <XCircle className="size-3.5 shrink-0" />
+                      )}
+                      <span>{emailFeedback.message}</span>
+                    </div>
+                  )}
+                </form>
+              )}
+
               {/* Settlement Strip */}
-              <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
                 <div className="rounded-xl border bg-muted/30 p-2.5 text-center">
-                  <div className="text-[11px] text-muted-foreground">Hit Rate</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Full Codes Won
+                  </div>
+                  <div className="mt-0.5 font-mono text-lg font-bold text-emerald-600 dark:text-emerald-400">
+                    {
+                      run.analyses.filter(
+                        (a) => getFullCodeStatus(a.settlement).label === "CODE WON",
+                      ).length
+                    }
+                    /{run.analyses.length}
+                  </div>
+                </div>
+                <div className="rounded-xl border bg-muted/30 p-2.5 text-center">
+                  <div className="text-[11px] text-muted-foreground">
+                    Matches Won Rate
+                  </div>
                   <div className="mt-0.5 font-mono text-lg font-bold">
                     {run.settlement.hitRatePct}%
                   </div>
                 </div>
                 <div className="rounded-xl border bg-muted/30 p-2.5 text-center">
-                  <div className="text-[11px] text-muted-foreground">Won Legs</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Matches Won
+                  </div>
                   <div className="mt-0.5 font-mono text-lg font-bold text-emerald-600 dark:text-emerald-400">
-                    {run.settlement.wonLegs}
+                    {run.settlement.wonLegs}/{run.settlement.totalLegs}
                   </div>
                 </div>
                 <div className="rounded-xl border bg-muted/30 p-2.5 text-center">
-                  <div className="text-[11px] text-muted-foreground">Lost Legs</div>
-                  <div className="mt-0.5 font-mono text-lg font-bold text-red-600 dark:text-red-400">
+                  <div className="text-[11px] text-muted-foreground">
+                    Matches Lost
+                  </div>
+                  <div className="mt-0.5 font-mono text-lg font-bold text-rose-600 dark:text-rose-400">
                     {run.settlement.lostLegs}
                   </div>
                 </div>
-                <div className="rounded-xl border bg-muted/30 p-2.5 text-center">
-                  <div className="text-[11px] text-muted-foreground">Pending Legs</div>
-                  <div className="mt-0.5 font-mono text-lg font-bold text-sky-600 dark:text-sky-400">
+                <div className="col-span-2 rounded-xl border bg-muted/30 p-2.5 text-center sm:col-span-1">
+                  <div className="text-[11px] text-muted-foreground">
+                    Pending Legs
+                  </div>
+                  <div className="mt-0.5 font-mono text-lg font-bold text-amber-600 dark:text-amber-400">
                     {run.settlement.pendingLegs}
                   </div>
                 </div>
               </div>
+
+              {(typeof runMetrics.roiPct === "number" ||
+                typeof runMetrics.netProfitUnits === "number" ||
+                typeof runMetrics.avgOdd === "number" ||
+                typeof runMetrics.evPct === "number") && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 font-mono text-xs">
+                  {typeof runMetrics.roiPct === "number" && (
+                    <span
+                      className={`rounded-md border px-2 py-0.5 font-semibold ${getProfitBadgeClass(runMetrics.roiPct)}`}
+                    >
+                      ROI {formatSignedPct(runMetrics.roiPct)}
+                    </span>
+                  )}
+                  {typeof runMetrics.netProfitUnits === "number" && (
+                    <span
+                      className={`rounded-md border px-2 py-0.5 font-semibold ${getProfitBadgeClass(runMetrics.netProfitUnits)}`}
+                    >
+                      Net Profit {formatSignedUnits(runMetrics.netProfitUnits)}
+                    </span>
+                  )}
+                  {typeof runMetrics.avgOdd === "number" && (
+                    <span className="rounded-md border border-zinc-200 bg-muted/40 px-2 py-0.5 text-muted-foreground dark:border-zinc-800">
+                      Avg Odd {runMetrics.avgOdd.toFixed(2)}
+                    </span>
+                  )}
+                  {typeof runMetrics.evPct === "number" && (
+                    <span
+                      className={`rounded-md border px-2 py-0.5 font-semibold ${getProfitBadgeClass(runMetrics.evPct)}`}
+                    >
+                      EV {formatSignedPct(runMetrics.evPct)}
+                    </span>
+                  )}
+                </div>
+              )}
 
               {verifyNotice && (
                 <div className="mt-3 flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-300">
@@ -412,29 +809,34 @@ export default function LabRunDetailPage() {
                   .filter(Boolean);
                 const reuseInfo = reuseResults[analysis.id];
                 const isReusing = reusingStrategyId === analysis.strategyId;
+                const analysisMetrics = extractEvRoi(
+                  analysis.settlement,
+                  analysis,
+                  analysis.booking.legs,
+                );
 
                 return (
                   <article
                     key={analysis.id}
-                    className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-card p-4 shadow-md shadow-slate-900/5 sm:p-5 dark:border-slate-800 dark:shadow-black/25"
+                    className="flex min-w-0 flex-col gap-4 rounded-2xl border border-zinc-200 bg-card p-4 shadow-sm sm:p-5 dark:border-zinc-800"
                   >
                     {/* Top row */}
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                      <div className="flex flex-col gap-1.5">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="rounded-md bg-muted px-2 py-0.5 font-mono text-xs font-bold">
+                          <span className="shrink-0 rounded-md bg-muted px-2 py-0.5 font-mono text-xs font-bold">
                             #{index + 1}
                           </span>
-                          <h2 className="text-sm font-bold sm:text-base">
+                          <h2 className="min-w-0 break-words text-sm font-bold sm:text-base">
                             {analysis.name}
                           </h2>
                           {analysis.reusedFromWinner ? (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
                               <ShieldCheck className="size-3" />
                               Reused 100% Winner
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary">
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary">
                               <Sparkles className="size-3" />
                               New Discovery
                             </span>
@@ -459,21 +861,67 @@ export default function LabRunDetailPage() {
                             {analysis.sampleSize})
                           </span>
                         </div>
+
+                        {(typeof analysisMetrics.roiPct === "number" ||
+                          typeof analysisMetrics.netProfitUnits === "number" ||
+                          typeof analysisMetrics.avgOdd === "number" ||
+                          typeof analysisMetrics.evPct === "number") && (
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                            {typeof analysisMetrics.roiPct === "number" && (
+                              <span
+                                className={`rounded-md border px-2 py-0.5 font-semibold ${getProfitBadgeClass(analysisMetrics.roiPct)}`}
+                              >
+                                ROI {formatSignedPct(analysisMetrics.roiPct)}
+                              </span>
+                            )}
+                            {typeof analysisMetrics.netProfitUnits === "number" && (
+                              <span
+                                className={`rounded-md border px-2 py-0.5 font-semibold ${getProfitBadgeClass(analysisMetrics.netProfitUnits)}`}
+                              >
+                                Net {formatSignedUnits(analysisMetrics.netProfitUnits)}
+                              </span>
+                            )}
+                            {typeof analysisMetrics.avgOdd === "number" && (
+                              <span className="rounded-md border border-zinc-200 bg-muted/40 px-2 py-0.5 text-muted-foreground dark:border-zinc-800">
+                                Avg Odd {analysisMetrics.avgOdd.toFixed(2)}
+                              </span>
+                            )}
+                            {typeof analysisMetrics.evPct === "number" && (
+                              <span
+                                className={`rounded-md border px-2 py-0.5 font-semibold ${getProfitBadgeClass(analysisMetrics.evPct)}`}
+                              >
+                                EV {formatSignedPct(analysisMetrics.evPct)}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
-                        <span
-                          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold ${getSettlementBadgeClass(analysis.settlement.status)}`}
-                        >
-                          {analysis.settlement.status} ({analysis.settlement.hitRatePct}%)
-                        </span>
+                      <div className="flex w-full flex-col items-start gap-2 sm:w-auto sm:shrink-0 sm:flex-row sm:items-center">
+                        {(() => {
+                          const codeStatus = getFullCodeStatus(analysis.settlement);
+                          return (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold ${codeStatus.badgeClass}`}
+                                title="Full code status: all legs on the booking code must win"
+                              >
+                                {codeStatus.label}
+                              </span>
+                              <span className="inline-flex items-center rounded-full border border-zinc-200 bg-muted/40 px-2 py-0.5 font-mono text-[11px] font-semibold text-muted-foreground dark:border-zinc-800">
+                                Matches Won: {analysis.settlement.wonLegs}/
+                                {analysis.settlement.totalLegs}
+                              </span>
+                            </div>
+                          );
+                        })()}
                         <Button
                           type="button"
                           size="sm"
                           variant="outline"
                           disabled={isReusing}
                           onClick={() => void handleReuseAnalysis(analysis)}
-                          className="h-8 gap-1.5 text-xs font-semibold"
+                          className="h-10 w-full gap-1.5 text-xs font-semibold sm:h-9 sm:w-auto"
                         >
                           {isReusing ? (
                             <Loader2 className="size-3.5 animate-spin" />
@@ -486,28 +934,30 @@ export default function LabRunDetailPage() {
                     </div>
 
                     {/* Timeframe Comparison Bar */}
-                    <div className="grid grid-cols-1 gap-2 rounded-xl border bg-muted/25 p-3 sm:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-2.5 rounded-xl border bg-muted/25 p-3 sm:grid-cols-3 sm:gap-3">
                       {(
                         [
-                          { key: "daily", label: "Daily (Today)" },
-                          { key: "mid_week", label: "Mid-Week (3d)" },
-                          { key: "all_7d", label: "7-Day Window" },
+                          { key: "daily", label: "Daily" },
+                          { key: "mid_week", label: "Mid-Week" },
+                          { key: "all_7d", label: "All 7 Days" },
                         ] as const
                       ).map(({ key, label }) => {
                         const stat = analysis.timeframeStats?.[key];
                         const pct = stat?.hitRatePct ?? 0;
                         return (
-                          <div key={key} className="flex flex-col gap-1">
-                            <div className="flex items-center justify-between text-[11px]">
-                              <span className="text-muted-foreground">{label}</span>
-                              <span className="font-mono font-bold">
+                          <div key={key} className="flex min-w-0 flex-col gap-1.5">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="truncate font-medium text-muted-foreground">
+                                {label}
+                              </span>
+                              <span className="shrink-0 font-mono font-bold text-foreground">
                                 {pct}%{" "}
                                 <span className="font-normal text-muted-foreground">
                                   ({stat?.hits ?? 0}/{stat?.total ?? 0})
                                 </span>
                               </span>
                             </div>
-                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                            <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
                               <div
                                 className="h-full rounded-full bg-primary transition-all"
                                 style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
@@ -520,11 +970,11 @@ export default function LabRunDetailPage() {
 
                     {/* Back-to-Back H/D/A Sequence Strip */}
                     {hdaTokens.length > 0 && (
-                      <div className="flex flex-col gap-1.5">
-                        <div className="text-[11px] font-medium text-muted-foreground">
+                      <div className="flex min-w-0 flex-col gap-1.5">
+                        <div className="break-words text-[11px] font-medium text-muted-foreground">
                           Back-to-Back Sequence (Newest First: H = Home, D = Draw, A = Away)
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
                           {hdaTokens.map((code, i) => (
                             <span
                               key={`${analysis.id}-${code}-${i}`}
@@ -539,22 +989,22 @@ export default function LabRunDetailPage() {
 
                     {/* Rationale */}
                     {analysis.rationale && (
-                      <div className="rounded-xl border bg-muted/20 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
+                      <div className="min-w-0 break-words rounded-xl border bg-muted/20 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
                         {analysis.rationale}
                       </div>
                     )}
 
                     {/* Real SportyBet Booking Code Box */}
-                    <div className="flex flex-col gap-2 rounded-xl border border-primary/25 bg-primary/5 p-3 sm:flex-row sm:items-center sm:justify-between">
-                      <div className="flex items-center gap-2.5">
+                    <div className="flex flex-col gap-3 rounded-xl border border-primary/25 bg-primary/5 p-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex min-w-0 items-center gap-2.5">
                         <Ticket className="size-5 shrink-0 text-primary" />
-                        <div>
+                        <div className="min-w-0 flex-1">
                           <div className="text-[11px] font-medium text-muted-foreground">
                             Real SportyBet Booking Code
                           </div>
                           {analysis.booking.booking_code ? (
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono text-base font-extrabold tracking-wider text-foreground">
+                            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                              <span className="break-all font-mono text-base font-extrabold tracking-wider text-foreground">
                                 {analysis.booking.booking_code}
                               </span>
                               <span className="font-mono text-xs text-muted-foreground">
@@ -562,7 +1012,7 @@ export default function LabRunDetailPage() {
                               </span>
                             </div>
                           ) : (
-                            <div className="text-xs text-amber-700 dark:text-amber-400">
+                            <div className="break-words text-xs text-amber-700 dark:text-amber-400">
                               {analysis.booking.error ||
                                 "Booking code unavailable for this slot."}
                             </div>
@@ -571,7 +1021,7 @@ export default function LabRunDetailPage() {
                       </div>
 
                       {analysis.booking.booking_code && (
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto sm:shrink-0 sm:items-center">
                           <Button
                             type="button"
                             size="sm"
@@ -579,7 +1029,7 @@ export default function LabRunDetailPage() {
                             onClick={() =>
                               void handleCopyCode(analysis.booking.booking_code!)
                             }
-                            className="h-8 gap-1.5 text-xs"
+                            className="min-h-[40px] w-full gap-1.5 text-xs font-semibold sm:min-h-[36px] sm:w-auto"
                           >
                             {copiedCode === analysis.booking.booking_code ? (
                               <Check className="size-3.5 text-emerald-500" />
@@ -598,10 +1048,10 @@ export default function LabRunDetailPage() {
                               href={analysis.booking.share_url}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+                              className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 sm:min-h-[36px] sm:w-auto"
                             >
                               <span>Open SportyBet Slip</span>
-                              <ExternalLink className="size-3.5" />
+                              <ExternalLink className="size-3.5 shrink-0" />
                             </a>
                           )}
                         </div>
@@ -610,15 +1060,15 @@ export default function LabRunDetailPage() {
 
                     {/* Reuse result inline notice */}
                     {reuseInfo && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5 text-xs">
+                      <div className="flex flex-col gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5 text-xs sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
                         {reuseInfo.bookingCode ? (
                           <>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
+                            <div className="flex min-w-0 flex-wrap items-center gap-2">
+                              <CheckCircle2 className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                               <span className="font-semibold">
                                 Fresh Reused Booking Code:
                               </span>
-                              <span className="font-mono font-bold">
+                              <span className="break-all font-mono font-bold">
                                 {reuseInfo.bookingCode}
                               </span>
                               <span className="text-muted-foreground">
@@ -631,29 +1081,27 @@ export default function LabRunDetailPage() {
                                   href={reuseInfo.shareUrl}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 rounded-md border bg-background px-2 py-1 font-semibold text-primary hover:bg-muted"
+                                  className="inline-flex min-h-[36px] items-center gap-1 rounded-md border bg-background px-2.5 py-1 font-semibold text-primary hover:bg-muted"
                                 >
                                   <span>SportyBet Slip</span>
-                                  <ExternalLink className="size-3" />
+                                  <ExternalLink className="size-3 shrink-0" />
                                 </a>
                               )}
                               {reuseInfo.runId && (
                                 <Link
                                   href={`/lab/${reuseInfo.runId}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 font-semibold text-primary hover:underline"
+                                  className="inline-flex min-h-[36px] items-center gap-1 font-semibold text-primary hover:underline"
                                 >
                                   <span>Open New Run</span>
-                                  <ArrowRight className="size-3" />
+                                  <ArrowRight className="size-3 shrink-0" />
                                 </Link>
                               )}
                             </div>
                           </>
                         ) : (
-                          <div className="flex items-center gap-2 text-amber-700 dark:text-amber-400">
+                          <div className="flex min-w-0 items-center gap-2 text-amber-700 dark:text-amber-400">
                             <XCircle className="size-4 shrink-0" />
-                            <span>{reuseInfo.error}</span>
+                            <span className="break-words">{reuseInfo.error}</span>
                           </div>
                         )}
                       </div>
@@ -661,7 +1109,7 @@ export default function LabRunDetailPage() {
 
                     {/* Booked Legs */}
                     {analysis.booking.legs.length > 0 && (
-                      <div className="flex flex-col gap-2">
+                      <div className="flex min-w-0 flex-col gap-2">
                         <div className="text-xs font-semibold text-muted-foreground">
                           Booked Legs ({analysis.booking.legs.length})
                         </div>
@@ -671,14 +1119,22 @@ export default function LabRunDetailPage() {
                           {analysis.booking.legs.map((leg) => (
                             <div
                               key={`${analysis.id}_${leg.game_id}_${leg.pick}`}
-                              className="flex flex-col gap-1.5 rounded-xl border bg-muted/20 p-3 text-xs"
+                              className="flex min-w-0 flex-col gap-2 rounded-xl border border-zinc-200 bg-muted/20 p-3 text-xs dark:border-zinc-800"
                             >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-mono text-[11px] text-muted-foreground">
-                                  {leg.match_date} {leg.match_time} | Pos #{leg.position}
-                                </span>
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                                  <span className="font-mono">
+                                    {leg.match_date} {leg.match_time}
+                                  </span>
+                                  <span className="rounded bg-muted px-1.5 py-0.5 font-medium text-foreground">
+                                    {getShortLeague(leg.league)}
+                                  </span>
+                                  <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono font-semibold text-primary">
+                                    Pos #{leg.position}
+                                  </span>
+                                </div>
                                 <span
-                                  className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold ${getLegBadgeClass(leg.status)}`}
+                                  className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold ${getLegBadgeClass(leg.status)}`}
                                 >
                                   {leg.status}
                                 </span>
@@ -686,33 +1142,44 @@ export default function LabRunDetailPage() {
 
                               <Link
                                 href={`/match/${leg.game_id}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 font-semibold text-primary hover:underline"
+                                className="inline-flex min-w-0 items-center gap-1.5 text-xs font-semibold text-primary hover:underline"
                               >
-                                <span className="truncate">
+                                <span className="min-w-0 break-words">
                                   {leg.home_team} vs {leg.away_team}
                                 </span>
                                 <ExternalLink className="size-3 shrink-0" />
                               </Link>
 
-                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                                <span>
-                                  Pick:{" "}
-                                  <strong className="font-mono text-foreground">
+                              <div className="grid grid-cols-3 gap-1.5 rounded-lg border bg-background/70 px-2 py-1.5 text-[11px]">
+                                <div className="min-w-0">
+                                  <div className="text-[10px] text-muted-foreground">
+                                    Pick
+                                  </div>
+                                  <div className="break-words font-mono font-semibold text-foreground">
                                     {leg.pick} ({leg.market})
-                                  </strong>
-                                </span>
-                                <span className="font-mono font-semibold text-foreground">
-                                  Odd: {leg.odd.toFixed(2)}
-                                </span>
-                                <span className="font-mono">
-                                  Score:{" "}
-                                  <strong className="text-foreground">
+                                  </div>
+                                </div>
+                                <div className="min-w-0 text-center">
+                                  <div className="text-[10px] text-muted-foreground">
+                                    Odd
+                                  </div>
+                                  <div className="font-mono font-semibold text-foreground">
+                                    {leg.odd.toFixed(2)}
+                                  </div>
+                                </div>
+                                <div className="min-w-0 text-right">
+                                  <div className="text-[10px] text-muted-foreground">
+                                    Final Score
+                                  </div>
+                                  <div className="font-mono font-bold text-foreground">
                                     {leg.final_score ?? "Pending"}
-                                  </strong>
-                                  {leg.ht_score ? ` (HT ${leg.ht_score})` : ""}
-                                </span>
+                                  </div>
+                                  {leg.ht_score ? (
+                                    <div className="font-mono text-[10px] text-muted-foreground">
+                                      HT {leg.ht_score}
+                                    </div>
+                                  ) : null}
+                                </div>
                               </div>
                             </div>
                           ))}
@@ -743,8 +1210,6 @@ export default function LabRunDetailPage() {
                                   <td className="px-3 py-2 font-medium">
                                     <Link
                                       href={`/match/${leg.game_id}`}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
                                       className="inline-flex items-center gap-1 text-primary hover:underline"
                                     >
                                       <span>

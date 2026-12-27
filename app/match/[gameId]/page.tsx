@@ -7,13 +7,17 @@ import {
   ArrowLeft,
   BarChart3,
   Calendar,
+  Check,
   Clock,
+  Copy,
   ExternalLink,
   History,
+  Loader2,
   Radio,
   RefreshCw,
   ShieldCheck,
   Swords,
+  Ticket,
   Trophy,
 } from "lucide-react";
 import { AppNav, MobileBottomNav } from "@/components/app-nav";
@@ -191,6 +195,25 @@ function getResultBadgeClass(code: string): string {
   return "bg-muted text-muted-foreground border-border";
 }
 
+interface QuickBookState {
+  pick: string;
+  loading: boolean;
+  bookingCode?: string | null;
+  shareUrl?: string | null;
+  totalOdds?: number;
+  error?: string | null;
+}
+
+const QUICK_BOOK_MARKETS = [
+  { pick: "1X", label: "1X (Home or Draw)" },
+  { pick: "12", label: "12 (Home or Away)" },
+  { pick: "X2", label: "X2 (Draw or Away)" },
+  { pick: "Over 2.5", label: "Over 2.5" },
+  { pick: "1", label: "1 (Home)" },
+  { pick: "2", label: "2 (Away)" },
+  { pick: "GG", label: "BTTS (GG)" },
+] as const;
+
 export default function MatchDetailPage() {
   const params = useParams<{ gameId: string }>();
   const gameId = typeof params?.gameId === "string" ? params.gameId : "";
@@ -198,10 +221,14 @@ export default function MatchDetailPage() {
   const [data, setData] = React.useState<MatchDetailApiResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
+  const [bookState, setBookState] = React.useState<QuickBookState | null>(null);
+  const [copiedCode, setCopiedCode] = React.useState<string | null>(null);
+  const inFlightRef = React.useRef(false);
 
   const fetchMatch = React.useCallback(
     async (isManual = false) => {
-      if (!gameId) return;
+      if (!gameId || inFlightRef.current) return;
+      inFlightRef.current = true;
       if (isManual) setRefreshing(true);
       try {
         const res = await fetch(
@@ -213,6 +240,7 @@ export default function MatchDetailPage() {
       } catch {
         setData({ found: false, error: "Failed to load match details." });
       } finally {
+        inFlightRef.current = false;
         setLoading(false);
         setRefreshing(false);
       }
@@ -228,11 +256,121 @@ export default function MatchDetailPage() {
 
   React.useEffect(() => {
     if (!isLive) return;
-    const timer = window.setInterval(() => {
-      void fetchMatch(false);
-    }, 5000);
-    return () => window.clearInterval(timer);
+
+    let timer: number | null = null;
+
+    const startPolling = () => {
+      if (timer !== null) return;
+      timer = window.setInterval(() => {
+        if (!document.hidden) {
+          void fetchMatch(false);
+        }
+      }, 5000);
+    };
+
+    const stopPolling = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        stopPolling();
+      } else {
+        void fetchMatch(false);
+        startPolling();
+      }
+    };
+
+    if (!document.hidden) {
+      startPolling();
+    }
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      stopPolling();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
   }, [isLive, fetchMatch]);
+
+  const handleCopyCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCode(code);
+      window.setTimeout(() => {
+        setCopiedCode((prev) => (prev === code ? null : prev));
+      }, 1800);
+    } catch {
+      // Clipboard may be unavailable in non-HTTPS contexts
+    }
+  };
+
+  const handleQuickBook = async (pick: string) => {
+    if (!data?.match) return;
+    const m = data.match;
+    setBookState({
+      pick,
+      loading: true,
+      bookingCode: null,
+      shareUrl: null,
+      error: null,
+    });
+    try {
+      const res = await fetch("/api/scraper/book", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source: "match",
+          label: `${m.home_team} vs ${m.away_team} (${pick})`,
+          selections: [
+            {
+              event_id: m.event_id,
+              game_id: m.game_id,
+              league: m.league,
+              position: m.position,
+              home_team: m.home_team,
+              away_team: m.away_team,
+              status: "UPCOMING",
+              match_time: m.match_time,
+              pick,
+            },
+          ],
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        booking_code?: string;
+        share_url?: string;
+        total_odds?: number;
+        error?: string;
+      };
+      if (!res.ok || !json.ok || !json.booking_code) {
+        setBookState({
+          pick,
+          loading: false,
+          error: json.error || "Could not book this market right now.",
+        });
+        return;
+      }
+      setBookState({
+        pick,
+        loading: false,
+        bookingCode: json.booking_code ?? null,
+        shareUrl: json.share_url ?? null,
+        totalOdds: json.total_odds,
+        error: null,
+      });
+    } catch {
+      setBookState({
+        pick,
+        loading: false,
+        error: "Network error while booking slip.",
+      });
+    }
+  };
 
   const match = data?.match;
   const dc = data?.double_chance;
@@ -248,8 +386,6 @@ export default function MatchDetailPage() {
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <Link
             href={match?.status === "COMPLETED" ? "/results" : "/live"}
-            target="_blank"
-            rel="noopener noreferrer"
             className="inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             <ArrowLeft className="size-3.5" />
@@ -293,8 +429,6 @@ export default function MatchDetailPage() {
             <div className="flex flex-wrap items-center justify-center gap-2">
               <Link
                 href="/live"
-                target="_blank"
-                rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground"
               >
                 <Radio className="size-3.5" />
@@ -302,8 +436,6 @@ export default function MatchDetailPage() {
               </Link>
               <Link
                 href="/results"
-                target="_blank"
-                rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium hover:bg-muted"
               >
                 <Trophy className="size-3.5" />
@@ -451,6 +583,92 @@ export default function MatchDetailPage() {
                       </div>
                     ))}
                   </div>
+                </div>
+              )}
+              {/* Quick 1-Click Book Now for Upcoming Matches */}
+              {match.status === "UPCOMING" && (
+                <div className="mt-4 flex flex-col gap-2.5 rounded-xl border border-primary/25 bg-primary/5 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                      <Ticket className="size-4 text-primary" />
+                      Book Now (1-Click SportyBet Code)
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">
+                      Select a market to generate a live booking code
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {QUICK_BOOK_MARKETS.map((opt) => (
+                      <Button
+                        key={opt.pick}
+                        type="button"
+                        size="sm"
+                        variant={bookState?.pick === opt.pick ? "default" : "outline"}
+                        disabled={bookState?.loading}
+                        onClick={() => void handleQuickBook(opt.pick)}
+                        className="h-8 px-2.5 text-xs"
+                      >
+                        {bookState?.loading && bookState.pick === opt.pick ? (
+                          <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                        ) : null}
+                        {opt.label}
+                      </Button>
+                    ))}
+                  </div>
+
+                  {bookState?.bookingCode && (
+                    <div className="flex flex-col gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                          SportyBet Code:
+                        </span>
+                        <span className="font-mono text-sm font-extrabold tracking-wider text-foreground">
+                          {bookState.bookingCode}
+                        </span>
+                        {typeof bookState.totalOdds === "number" && (
+                          <span className="font-mono text-muted-foreground">
+                            Odd {bookState.totalOdds.toFixed(2)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void handleCopyCode(bookState.bookingCode!)}
+                          className="h-8 gap-1.5 px-2.5 text-xs"
+                        >
+                          {copiedCode === bookState.bookingCode ? (
+                            <Check className="size-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="size-3.5" />
+                          )}
+                          <span>
+                            {copiedCode === bookState.bookingCode ? "Copied" : "Copy Code"}
+                          </span>
+                        </Button>
+                        {bookState.shareUrl && (
+                          <a
+                            href={bookState.shareUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground hover:opacity-90"
+                          >
+                            <span>Open SportyBet</span>
+                            <ExternalLink className="size-3.5" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {bookState?.error && (
+                    <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-400">
+                      {bookState.error}
+                    </div>
+                  )}
                 </div>
               )}
             </section>
@@ -618,8 +836,6 @@ export default function MatchDetailPage() {
                           <Link
                             key={`${rm.match_date}_${rm.game_id}`}
                             href={`/match/${rm.game_id}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
                             className="flex items-center justify-between gap-2 px-3 py-2 text-xs transition-colors hover:bg-muted/40"
                           >
                             <div className="min-w-0 flex-1">
@@ -720,7 +936,7 @@ export default function MatchDetailPage() {
                       </div>
                     </div>
                     <div className="rounded-xl border bg-muted/30 p-2.5">
-                      <div className="text-[11px] text-muted-foreground">12 (Home/Away)</div>
+                      <div className="text-[11px] text-muted-foreground">12 (Home or Away)</div>
                       <div className="mt-0.5 font-mono text-base font-bold">
                         {track.summary.dc_12_pct}%
                       </div>
@@ -758,8 +974,6 @@ export default function MatchDetailPage() {
                         <Link
                           key={`${r.date}_${r.time}_${r.game_id}`}
                           href={`/match/${r.game_id}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
                           className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs transition-colors hover:bg-muted/40"
                         >
                           <div className="min-w-0 flex-1">

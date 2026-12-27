@@ -1,0 +1,20 @@
+# Dependencies and build outputs
+node_modules
+.next
+tsconfig.tsbuildinfo
+
+# Version control and editor files
+.git
+.gitignore
+.vscode
+
+# Environment and secrets
+.env*
+
+# Runtime scraper data (mounted via Persistent Volume in production)
+scraper/data
+
+# Logs and OS files
+*.log
+npm-debug.log*
+.DS_Store

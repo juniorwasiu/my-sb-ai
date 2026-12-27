@@ -1,4 +1,8 @@
 import { readLiveFeed } from "@/lib/scraper-store";
+import {
+  recordTrackedBooking,
+  type BookingSource,
+} from "@/lib/booking-tracker";
 
 export type SportyRegion = "ng" | "gh" | "ke" | "tz" | "ug" | "zm";
 
@@ -12,31 +16,49 @@ export const VALID_REGIONS: readonly SportyRegion[] = [
   "zm",
 ];
 
+const TOURNAMENT_ID_TO_LEAGUE: Record<string, string> = {
+  "sv:league:1": "England - Virtual",
+  "sv:league:2": "Spain - Virtual",
+  "sv:league:3": "Italy - Virtual",
+  "sv:league:4": "Germany - Virtual",
+  "sv:league:5": "France - Virtual",
+};
+
+const AMBIGUOUS_TEAM_CODES = new Set(["mon", "lev"]);
+
 const LEAGUE_TEAMS: Record<string, string[]> = {
   "England - Virtual": [
-    "ars", "ast", "bha", "bou", "bre", "bur", "che", "cov", "cry", "eve",
-    "for", "ful", "hul", "ips", "lee", "lei", "liv", "mci", "mun", "new",
-    "nfo", "sou", "sun", "tot", "whu", "wol",
+    "ars", "ast", "bha", "bla", "bou", "bre", "bur", "car", "che", "cov",
+    "cry", "der", "eve", "for", "ful", "hul", "ips", "lee", "lei", "liv",
+    "lut", "man", "mci", "mid", "mil", "mun", "new", "nfo", "nor", "pre",
+    "qpr", "she", "sou", "sto", "sun", "swa", "tot", "wat", "wba", "whu",
+    "wol",
   ],
   "Spain - Virtual": [
-    "ala", "atm", "bil", "cel", "elc", "esp", "fcb", "get", "gir", "leg",
-    "lev", "lpa", "mal", "mcf", "osa", "ovi", "rac", "ray", "rbb", "rcd",
-    "rma", "rso", "sev", "vcf", "vil", "vll",
+    "ala", "alb", "alm", "atm", "bil", "cad", "cel", "eib", "elc", "eld",
+    "esp", "fcb", "fer", "get", "gir", "gra", "hue", "leg", "lev", "lpa",
+    "mal", "mcf", "mir", "osa", "ovi", "rac", "ray", "rbb", "rcd", "rma",
+    "rso", "sev", "spo", "ten", "vcf", "vil", "vll", "zar",
   ],
   "Italy - Virtual": [
-    "acm", "ata", "bfc", "cag", "com", "emp", "fio", "fro", "gen", "int",
-    "juv", "laz", "lec", "mon", "nap", "par", "pis", "rom", "sas", "tor",
-    "udi", "usc", "ven", "ver",
+    "acm", "ata", "bar", "bfc", "cag", "cat", "cit", "com", "cos", "cre",
+    "emp", "fio", "fro", "gen", "int", "juv", "laz", "lec", "mod", "mon",
+    "nap", "pal", "par", "pis", "reg", "rom", "sal", "sam", "sas", "spe",
+    "sud", "tor", "udi", "usc", "ven", "ver",
   ],
   "France - Virtual": [
-    "amo", "ang", "ass", "aux", "b29", "clt", "hac", "leh", "len", "lil",
-    "lor", "lyo", "met", "mon", "mtp", "nan", "nce", "olm", "pfc", "psg",
-    "rei", "ren", "ste", "str", "tou",
+    "aja", "amo", "ang", "ass", "aux", "b29", "bas", "bor", "cae", "clt",
+    "dij", "dun", "gre", "gui", "hac", "lav", "leh", "len", "lil", "lor",
+    "lyo", "mar", "met", "mon", "mtp", "nan", "nce", "nim", "olm", "pau",
+    "pfc", "psg", "que", "rei", "ren", "rod", "ste", "str", "tou", "tro",
+    "val",
   ],
   "Germany - Virtual": [
-    "bmg", "bmu", "boc", "bvb", "dsc", "fca", "fch", "hdh", "hol", "hsv",
-    "koe", "lev", "mai", "pad", "rbl", "scf", "sch", "sge", "stp", "sve",
-    "svw", "tsg", "uni", "vfb", "wob",
+    "aug", "bie", "bmg", "bmu", "boc", "bra", "bvb", "dar", "dsc", "elv",
+    "fca", "fch", "fur", "han", "hdh", "her", "hol", "hsv", "kai", "kar",
+    "koe", "lev", "mag", "mai", "nur", "osn", "pad", "rbl", "ros", "scf",
+    "sch", "sge", "stp", "sve", "svw", "tsg", "ulm", "uni", "vfb", "wei",
+    "wob",
   ],
 };
 
@@ -70,6 +92,7 @@ interface RawSportyEvent {
     category?: {
       name?: string;
       tournament?: {
+        id?: string;
         name?: string;
       };
     };
@@ -209,7 +232,24 @@ function detectLeague(
   fallbackLeague = "",
   homeTeam = "",
   awayTeam = "",
+  tournamentId = "",
 ): string {
+  // 1. Trust SportyBet tournamentId (sv:league:1..5) FIRST
+  const tid = tournamentId.trim().toLowerCase();
+  if (tid && TOURNAMENT_ID_TO_LEAGUE[tid]) {
+    return TOURNAMENT_ID_TO_LEAGUE[tid];
+  }
+
+  // 2. Trust explicit category / fallbackLeague name next
+  const lower = fallbackLeague.trim().toLowerCase();
+  if (lower && TOURNAMENT_ID_TO_LEAGUE[lower]) return TOURNAMENT_ID_TO_LEAGUE[lower];
+  if (lower.includes("england")) return "England - Virtual";
+  if (lower.includes("spain")) return "Spain - Virtual";
+  if (lower.includes("italy")) return "Italy - Virtual";
+  if (lower.includes("germany")) return "Germany - Virtual";
+  if (lower.includes("france")) return "France - Virtual";
+
+  // 3. Fall back to LEAGUE_TEAMS lookup, avoiding ambiguous single-team collisions
   const h = homeTeam.trim().toLowerCase();
   const a = awayTeam.trim().toLowerCase();
 
@@ -217,15 +257,14 @@ function detectLeague(
     if (teams.includes(h) && teams.includes(a)) return league;
   }
   for (const [league, teams] of Object.entries(LEAGUE_TEAMS)) {
-    if (teams.includes(h) || teams.includes(a)) return league;
+    const hMatch = Boolean(h) && !AMBIGUOUS_TEAM_CODES.has(h) && teams.includes(h);
+    const aMatch = Boolean(a) && !AMBIGUOUS_TEAM_CODES.has(a) && teams.includes(a);
+    if (hMatch || aMatch) return league;
+  }
+  for (const [league, teams] of Object.entries(LEAGUE_TEAMS)) {
+    if ((h && teams.includes(h)) || (a && teams.includes(a))) return league;
   }
 
-  const lower = fallbackLeague.toLowerCase();
-  if (lower.includes("england")) return "England - Virtual";
-  if (lower.includes("spain")) return "Spain - Virtual";
-  if (lower.includes("italy")) return "Italy - Virtual";
-  if (lower.includes("germany")) return "Germany - Virtual";
-  if (lower.includes("france")) return "France - Virtual";
   return fallbackLeague || "England - Virtual";
 }
 
@@ -464,6 +503,7 @@ function parseRawEvent(
   ev: RawSportyEvent,
   categoryName: string,
   now: Date,
+  tournamentId = "",
 ): VFootballEvent | null {
   const eventId = String(ev.eventId || "").trim();
   const gameId = String(ev.gameId || "").trim();
@@ -487,6 +527,9 @@ function parseRawEvent(
     ? String(ev.setScore).trim().replace(/\s+/g, "").replace(":", "-")
     : null;
 
+  const resolvedTournamentId =
+    tournamentId || String(ev.sport?.category?.tournament?.id || "").trim();
+
   return {
     eventId,
     gameId,
@@ -494,6 +537,7 @@ function parseRawEvent(
       categoryName || ev.sport?.category?.name || "",
       homeTeam,
       awayTeam,
+      resolvedTournamentId,
     ),
     matchDate: toISODate(startDt),
     matchTime: formatTime(startDt),
@@ -511,12 +555,17 @@ function parseRawEvent(
   };
 }
 
-/**
- * Fetches currently LIVE and UPCOMING vFootball events directly from SportyBet factsCenter
- * with 1X2 (1), Double Chance (10), Over/Under (18), and GG/NG (29) markets.
- */
-export async function fetchVFootballEvents(
-  region: SportyRegion = "ng",
+const EVENTS_CACHE_TTL_MS = 4_000;
+const eventsFetchCache = new Map<
+  SportyRegion,
+  {
+    expiresAt: number;
+    promise: Promise<{ live: VFootballEvent[]; upcoming: VFootballEvent[] }>;
+  }
+>();
+
+async function fetchVFootballEventsUncached(
+  region: SportyRegion,
 ): Promise<{ live: VFootballEvent[]; upcoming: VFootballEvent[] }> {
   const headers = buildSportyHeaders(region, false);
   const now = new Date();
@@ -540,9 +589,10 @@ export async function fetchVFootballEvents(
     try {
       const json = (await liveRes.value.json()) as {
         data?:
-          | Array<{ categoryName?: string; events?: RawSportyEvent[] }>
+          | Array<{ id?: string; categoryName?: string; events?: RawSportyEvent[] }>
           | {
               tournaments?: Array<{
+                id?: string;
                 categoryName?: string;
                 events?: RawSportyEvent[];
               }>;
@@ -552,8 +602,9 @@ export async function fetchVFootballEvents(
         ? json.data
         : json?.data?.tournaments || [];
       for (const t of tournaments) {
+        const tId = String(t.id || "").trim();
         for (const rawEv of t.events || []) {
-          const parsed = parseRawEvent(rawEv, t.categoryName || "", now);
+          const parsed = parseRawEvent(rawEv, t.categoryName || "", now, tId);
           if (!parsed) continue;
           if (parsed.status === "LIVE") {
             liveMap.set(parsed.eventId, parsed);
@@ -573,6 +624,7 @@ export async function fetchVFootballEvents(
       const json = (await res.value.json()) as {
         data?: {
           tournaments?: Array<{
+            id?: string;
             categoryName?: string;
             events?: RawSportyEvent[];
           }>;
@@ -580,8 +632,9 @@ export async function fetchVFootballEvents(
       };
       const tournaments = json?.data?.tournaments || [];
       for (const t of tournaments) {
+        const tId = String(t.id || "").trim();
         for (const rawEv of t.events || []) {
-          const parsed = parseRawEvent(rawEv, t.categoryName || "", now);
+          const parsed = parseRawEvent(rawEv, t.categoryName || "", now, tId);
           if (!parsed || liveMap.has(parsed.eventId)) continue;
           upcomingMap.set(parsed.eventId, parsed);
         }
@@ -636,6 +689,37 @@ export async function fetchVFootballEvents(
   }
 
   return { live, upcoming };
+}
+
+/**
+ * Fetches currently LIVE and UPCOMING vFootball events directly from SportyBet factsCenter
+ * with 1X2 (1), Double Chance (10), Over/Under (18), and GG/NG (29) markets.
+ * Uses a 4-second in-memory TTL cache (and in-flight request deduplication) per region.
+ */
+export async function fetchVFootballEvents(
+  region: SportyRegion = "ng",
+  forceRefresh = false,
+): Promise<{ live: VFootballEvent[]; upcoming: VFootballEvent[] }> {
+  const nowMs = Date.now();
+  const cached = eventsFetchCache.get(region);
+  if (!forceRefresh && cached && cached.expiresAt > nowMs) {
+    return cached.promise;
+  }
+
+  const promise = fetchVFootballEventsUncached(region).catch((err) => {
+    const current = eventsFetchCache.get(region);
+    if (current && current.promise === promise) {
+      eventsFetchCache.delete(region);
+    }
+    throw err;
+  });
+
+  eventsFetchCache.set(region, {
+    expiresAt: nowMs + EVENTS_CACHE_TTL_MS,
+    promise,
+  });
+
+  return promise;
 }
 
 async function fetchSingleEventMarkets(
@@ -809,6 +893,7 @@ function resolveEventForSelection(
 export async function bookVFootballSelections(
   selections: BookSelectionInput[],
   rawRegion?: string,
+  options?: { source?: BookingSource; label?: string },
 ): Promise<BookingResult> {
   if (!Array.isArray(selections) || selections.length === 0) {
     return {
@@ -827,10 +912,11 @@ export async function bookVFootballSelections(
     };
   }
 
-  const resolvedItems: Array<{
+  const pendingItems: Array<{
+    index: number;
     event: VFootballEvent;
     pick: NormalizedMarketPick;
-    odd: number;
+    initialCheck: { active: boolean; odd: number | null; reason?: string };
   }> = [];
   const seenEventIds = new Set<string>();
 
@@ -866,30 +952,49 @@ export async function bookVFootballSelections(
     }
     seenEventIds.add(event.eventId);
 
-    // Verify market availability & live odds
-    let check = findActiveOutcome(event.markets, normalizedPick);
-    if (!check.active) {
-      const fullMarkets = await fetchSingleEventMarkets(
-        event.eventId,
-        event.status === "LIVE",
-        region,
-      );
-      if (fullMarkets.length > 0) {
-        check = findActiveOutcome(fullMarkets, normalizedPick);
-      }
-    }
-
-    if (!check.active) {
-      return {
-        ok: false,
-        error: `Selection #${i + 1} (${event.homeTeam} vs ${event.awayTeam}, ${normalizedPick.marketLabel}) cannot be booked: ${check.reason || "Market unavailable"}.`,
-      };
-    }
-
-    resolvedItems.push({
+    pendingItems.push({
+      index: i,
       event,
       pick: normalizedPick,
-      odd: check.odd ?? 1,
+      initialCheck: findActiveOutcome(event.markets, normalizedPick),
+    });
+  }
+
+  // Parallelize single-event market lookups for any legs not active in bulk payload
+  const checkedItems = await Promise.all(
+    pendingItems.map(async (item) => {
+      let check = item.initialCheck;
+      if (!check.active) {
+        const fullMarkets = await fetchSingleEventMarkets(
+          item.event.eventId,
+          item.event.status === "LIVE",
+          region,
+        );
+        if (fullMarkets.length > 0) {
+          check = findActiveOutcome(fullMarkets, item.pick);
+        }
+      }
+      return { ...item, check };
+    }),
+  );
+
+  const resolvedItems: Array<{
+    event: VFootballEvent;
+    pick: NormalizedMarketPick;
+    odd: number;
+  }> = [];
+
+  for (const item of checkedItems) {
+    if (!item.check.active) {
+      return {
+        ok: false,
+        error: `Selection #${item.index + 1} (${item.event.homeTeam} vs ${item.event.awayTeam}, ${item.pick.marketLabel}) cannot be booked: ${item.check.reason || "Market unavailable"}.`,
+      };
+    }
+    resolvedItems.push({
+      event: item.event,
+      pick: item.pick,
+      odd: item.check.odd ?? 1,
     });
   }
 
@@ -956,6 +1061,29 @@ export async function bookVFootballSelections(
     ? data.unavailableOutcomes
     : [];
 
+  // Build sets of unavailable event/outcome identifiers returned by SportyBet
+  const unavailableEventIds = new Set<string>();
+  const unavailableOutcomeKeys = new Set<string>();
+  for (const item of unavailable) {
+    if (typeof item === "string" && item.trim()) {
+      unavailableEventIds.add(item.trim());
+    } else if (item && typeof item === "object") {
+      const obj = item as {
+        eventId?: string;
+        marketId?: string | number;
+        outcomeId?: string | number;
+      };
+      const eid = String(obj.eventId || "").trim();
+      const mid = obj.marketId !== undefined ? String(obj.marketId).trim() : "";
+      const oid = obj.outcomeId !== undefined ? String(obj.outcomeId).trim() : "";
+      if (eid && mid && oid) {
+        unavailableOutcomeKeys.add(`${eid}|${mid}|${oid}`);
+      } else if (eid) {
+        unavailableEventIds.add(eid);
+      }
+    }
+  }
+
   // Map confirmed odds from SportyBet response outcomes when available
   const confirmedByEventId = new Map<string, RawSportyMarket[]>();
   for (const outEv of data.outcomes || []) {
@@ -964,7 +1092,24 @@ export async function bookVFootballSelections(
     }
   }
 
-  const legs: BookedLeg[] = resolvedItems.map(({ event, pick, odd }) => {
+  // Filter out any legs that SportyBet reported in unavailableOutcomes
+  const activeResolvedItems = resolvedItems.filter(({ event, pick }) => {
+    if (unavailableEventIds.has(event.eventId)) return false;
+    if (unavailableOutcomeKeys.has(`${event.eventId}|${pick.marketId}|${pick.outcomeId}`)) {
+      return false;
+    }
+    return true;
+  });
+
+  if (activeResolvedItems.length === 0) {
+    return {
+      ok: false,
+      error: "All selected legs were suspended or unavailable on SportyBet.",
+      details: { unavailable_outcomes: unavailable },
+    };
+  }
+
+  const legs: BookedLeg[] = activeResolvedItems.map(({ event, pick, odd }) => {
     const confirmedMarkets = confirmedByEventId.get(event.eventId);
     let finalOdd = odd;
     if (confirmedMarkets) {
@@ -1009,6 +1154,29 @@ export async function bookVFootballSelections(
     data.shareURL && data.shareURL.startsWith("http")
       ? data.shareURL.replace(/^http:\/\//i, "https://")
       : `https://www.sportybet.com/${region}/?shareCode=${encodeURIComponent(shareCode)}`;
+
+  try {
+    await recordTrackedBooking({
+      bookingCode: shareCode,
+      shareUrl: shareURL,
+      source: options?.source ?? "api",
+      label: options?.label,
+      totalOdds,
+      legs: legs.map((leg) => ({
+        gameId: leg.game_id,
+        eventId: leg.event_id,
+        league: leg.league,
+        home: leg.home_team,
+        away: leg.away_team,
+        market: leg.market_label,
+        pick: leg.pick,
+        odd: leg.odd,
+        kickoff: `${leg.match_date} ${leg.match_time}`.trim(),
+      })),
+    });
+  } catch {
+    // Tracking failure must never block returning a valid SportyBet booking code
+  }
 
   return {
     ok: true,

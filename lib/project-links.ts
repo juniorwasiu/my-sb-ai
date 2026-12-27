@@ -142,14 +142,6 @@ export function resolveProjectLink(target: string): {
 }
 
 export function buildProjectLinksPromptSection(): string {
-  const rows = PROJECT_LINKS.map(
-    (l) => `- ${l.label}: ${l.url} (${l.description})`,
-  ).join("\n");
-  return [
-    "PROJECT LINKS & NEW TAB NAVIGATION:",
-    "You are aware of all pages and links in this project:",
-    rows,
-    "Also any SportyBet booking code link (https://www.sportybet.com/ng/?shareCode=<CODE>) or external URL.",
-    "Whenever the user asks to open any page, link, booking code, or URL (or uses /open), ALWAYS call the `open_link_in_new_tab` tool with the target URL or page name, AND include a clickable markdown link in your reply.",
-  ].join("\n");
+  const rows = PROJECT_LINKS.map((l) => `${l.label}: ${l.url}`).join(" | ");
+  return `PROJECT LINKS: ${rows} | SportyBet share link: https://www.sportybet.com/ng/?shareCode=<CODE>. On /open or open-link requests, call open_link_in_new_tab and include a clickable markdown link.`;
 }

@@ -48,10 +48,10 @@ function getDoubleChanceBadge(score: string): { label: string; isDecisive: boole
   const isHome = g[0] > g[1];
   const isAway = g[1] > g[0];
   const label = isHome
-    ? "1X, 12 (Home or Away)"
+    ? "1X (Home or Draw), 12 (Home or Away)"
     : isAway
-      ? "12 (Home or Away), X2"
-      : "1X, X2 (Draw)";
+      ? "12 (Home or Away), X2 (Draw or Away)"
+      : "1X (Home or Draw), X2 (Draw or Away)";
   return { label, isDecisive: isHome || isAway };
 }
 
@@ -60,14 +60,25 @@ export default function ResultsPage() {
   const [dateFilter, setDateFilter] = React.useState("TODAY");
   const [league, setLeague] = React.useState("ALL");
   const [search, setSearch] = React.useState("");
+  const [debouncedSearch, setDebouncedSearch] = React.useState("");
   const [loading, setLoading] = React.useState(true);
+  const inFlightRef = React.useRef(false);
+
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
   const fetchResults = React.useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       const params = new URLSearchParams({
         date: dateFilter,
         league,
-        search: search.trim(),
+        search: debouncedSearch,
         limit: "500",
       });
       const res = await fetch(`/api/scraper/results?${params.toString()}`, {
@@ -78,17 +89,55 @@ export default function ResultsPage() {
         setData(json);
       }
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
-  }, [dateFilter, league, search]);
+  }, [dateFilter, league, debouncedSearch]);
+
+  const shouldPoll = dateFilter === "TODAY" || dateFilter === "ALL";
 
   React.useEffect(() => {
     void fetchResults();
-    const timer = window.setInterval(() => {
-      void fetchResults();
-    }, 15000);
-    return () => window.clearInterval(timer);
-  }, [fetchResults]);
+    if (!shouldPoll) return;
+
+    let timer: number | null = null;
+
+    const startPolling = () => {
+      if (timer !== null) return;
+      timer = window.setInterval(() => {
+        if (!document.hidden) {
+          void fetchResults();
+        }
+      }, 15_000);
+    };
+
+    const stopPolling = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        stopPolling();
+      } else {
+        void fetchResults();
+        startPolling();
+      }
+    };
+
+    if (!document.hidden) {
+      startPolling();
+    }
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      stopPolling();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [fetchResults, shouldPoll]);
 
   const matches = data?.matches ?? [];
 
@@ -262,8 +311,6 @@ export default function ResultsPage() {
                   <Link
                     key={`${m.match_date}_${m.game_id}`}
                     href={`/match/${m.game_id}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
                     className="flex flex-col gap-2 rounded-xl border bg-card p-3 shadow-xs transition-colors active:bg-muted/40"
                   >
                     <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
@@ -390,8 +437,6 @@ export default function ResultsPage() {
                         <td className="px-3 py-2 text-right">
                           <Link
                             href={`/match/${m.game_id}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium text-primary transition-colors hover:bg-primary hover:text-primary-foreground"
                           >
                             <span>Details</span>

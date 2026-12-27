@@ -7,13 +7,45 @@ import {
   runScopedLab,
   verifyAndSettleLabRuns,
 } from "@/lib/lab-engine";
+import { checkRateLimit, rateLimitExceededResponse } from "@/lib/rate-limit";
+import { isAllowedRequestContext } from "../request-context";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: Request) {
+  if (!isAllowedRequestContext(request)) {
+    return NextResponse.json(
+      { ok: false, error: "Forbidden request context." },
+      { status: 403 },
+    );
+  }
+
+  const { searchParams } = new URL(request.url);
+  const isSummary = searchParams.get("summary") === "1";
+
+  const rl = checkRateLimit(request, {
+    key: isSummary ? "api:lab:summary" : "api:lab:get",
+    limit: isSummary ? 30 : 15,
+    windowMs: 60_000,
+  });
+  if (!rl.ok) {
+    return rateLimitExceededResponse(rl);
+  }
+
   try {
     const dashboard = getLabDashboardData();
+    if (isSummary) {
+      const latestRun = dashboard.runs[0] ?? null;
+      return NextResponse.json({
+        active: dashboard.active,
+        activeMode: latestRun?.mode ?? null,
+        activeSpec: latestRun?.spec ?? null,
+        totalRuns: dashboard.summary.totalRuns,
+        lastRunAt: latestRun?.createdAt ?? dashboard.lastUpdatedAt ?? null,
+        elite80Count: dashboard.summary.elite80Count,
+      });
+    }
     return NextResponse.json(dashboard);
   } catch (err) {
     return NextResponse.json(
@@ -35,6 +67,22 @@ interface LabPostBody {
 }
 
 export async function POST(request: Request) {
+  if (!isAllowedRequestContext(request)) {
+    return NextResponse.json(
+      { ok: false, error: "Forbidden request context." },
+      { status: 403 },
+    );
+  }
+
+  const rl = checkRateLimit(request, {
+    key: "api:lab:post",
+    limit: 15,
+    windowMs: 60_000,
+  });
+  if (!rl.ok) {
+    return rateLimitExceededResponse(rl);
+  }
+
   let body: LabPostBody;
   try {
     body = (await request.json()) as LabPostBody;

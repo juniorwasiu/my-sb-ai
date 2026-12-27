@@ -241,3 +241,164 @@ export function saveAISettings(settings: AISettings): void {
 export function getProviderById(id: ProviderId): ProviderConfig {
   return PROVIDERS.find((p) => p.id === id) ?? PROVIDERS[0];
 }
+
+export function isValidProviderId(value: unknown): value is ProviderId {
+  return (
+    typeof value === "string" &&
+    PROVIDERS.some((p) => p.id === value.trim())
+  );
+}
+
+// Known same-provider/same-family fallback chains so runtime failures or retired model IDs
+// stay within the same model family instead of silently switching providers.
+const EXTRA_FAMILY_FALLBACKS: Partial<Record<ProviderId, Record<string, string[]>>> = {
+  google: {
+    "gemini-2.5-flash": ["gemini-2.5-flash-lite", "gemini-2.0-flash"],
+    "gemini-2.5-flash-lite": ["gemini-2.5-flash", "gemini-2.0-flash-lite"],
+    "gemini-2.5-pro": ["gemini-2.5-flash", "gemini-2.5-flash-lite"],
+  },
+  deepseek: {
+    "deepseek-reasoner": ["deepseek-chat", "deepseek-flash", "deepseek-v4-pro"],
+    "deepseek-v4-pro": ["deepseek-flash", "deepseek-chat"],
+    "deepseek-flash": ["deepseek-chat", "deepseek-v4-pro"],
+    "deepseek-chat": ["deepseek-flash", "deepseek-reasoner"],
+  },
+  openai: {
+    "gpt-4o": ["gpt-4o-mini"],
+    "gpt-4o-mini": ["gpt-4o"],
+    "gpt-4.1": ["gpt-4.1-mini", "gpt-4o-mini"],
+    "gpt-4.1-mini": ["gpt-4o-mini"],
+  },
+  groq: {
+    "openai/gpt-oss-120b": ["openai/gpt-oss-20b"],
+    "openai/gpt-oss-20b": ["openai/gpt-oss-120b"],
+  },
+  xai: {
+    "grok-3": ["grok-3-mini"],
+    "grok-3-mini": ["grok-3"],
+  },
+  anthropic: {
+    "claude-sonnet-4-5": ["claude-haiku-4-5"],
+    "claude-haiku-4-5": ["claude-sonnet-4-5"],
+  },
+};
+
+/**
+ * Returns an ordered list of fallback model IDs within the SAME provider / model family
+ * (never crossing to another provider).
+ */
+export function getSameFamilyFallbackModels(
+  provider: ProviderId,
+  modelId: string,
+): string[] {
+  const trimmed = modelId.trim();
+  const lower = trimmed.toLowerCase();
+
+  if (provider === "custom") {
+    return [];
+  }
+
+  const cfg = PROVIDERS.find((p) => p.id === provider);
+  if (!cfg) return [];
+
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  if (lower) seen.add(lower);
+
+  const pushUnique = (id: string) => {
+    const clean = id.trim();
+    const key = clean.toLowerCase();
+    if (!clean || seen.has(key)) return;
+    seen.add(key);
+    candidates.push(clean);
+  };
+
+  // 1. Explicit same-family mapping for the requested model
+  const explicit = EXTRA_FAMILY_FALLBACKS[provider]?.[lower];
+  if (explicit) {
+    for (const id of explicit) pushUnique(id);
+  }
+
+  // 2. For OpenRouter, prefer models from the same upstream vendor prefix first (e.g. google/*, openai/*)
+  if (provider === "openrouter" && lower.includes("/")) {
+    const vendorPrefix = `${lower.split("/")[0]}/`;
+    for (const m of cfg.models) {
+      if (m.id.toLowerCase().startsWith(vendorPrefix)) {
+        pushUnique(m.id);
+      }
+    }
+  }
+
+  // 3. Remaining configured models within the same provider
+  for (const m of cfg.models) {
+    pushUnique(m.id);
+  }
+
+  return candidates;
+}
+
+export interface ResolvedModelSelection {
+  provider: ProviderId;
+  model: string;
+  fallbacks: string[];
+  usedFallback: boolean;
+}
+
+/**
+ * Validates provider and model against PROVIDERS.
+ * Defaults to Google / gemini-2.5-flash-lite ONLY when no valid provider is supplied.
+ * When a valid provider is supplied with an invalid/missing model ID, falls back within
+ * that same provider/model family.
+ */
+export function resolveModelWithFamilyFallback(
+  provider?: string,
+  modelId?: string,
+): ResolvedModelSelection {
+  const rawProvider = typeof provider === "string" ? provider.trim() : "";
+  const rawModel = typeof modelId === "string" ? modelId.trim() : "";
+
+  if (!isValidProviderId(rawProvider)) {
+    const fallbackProvider = DEFAULT_AI_SETTINGS.provider;
+    const fallbackModel = DEFAULT_AI_SETTINGS.model;
+    return {
+      provider: fallbackProvider,
+      model: fallbackModel,
+      fallbacks: getSameFamilyFallbackModels(fallbackProvider, fallbackModel),
+      usedFallback: true,
+    };
+  }
+
+  if (rawProvider === "custom") {
+    const resolved = rawModel || DEFAULT_AI_SETTINGS.customModelId;
+    return {
+      provider: "custom",
+      model: resolved,
+      fallbacks: [],
+      usedFallback: !rawModel,
+    };
+  }
+
+  const cfg = getProviderById(rawProvider);
+  const exactMatch = cfg.models.find(
+    (m) => m.id.toLowerCase() === rawModel.toLowerCase(),
+  );
+
+  if (exactMatch) {
+    return {
+      provider: rawProvider,
+      model: exactMatch.id,
+      fallbacks: getSameFamilyFallbackModels(rawProvider, exactMatch.id),
+      usedFallback: false,
+    };
+  }
+
+  const sameFamily = getSameFamilyFallbackModels(rawProvider, rawModel);
+  const chosenModel = sameFamily[0] ?? cfg.models[0]?.id ?? DEFAULT_AI_SETTINGS.model;
+
+  return {
+    provider: rawProvider,
+    model: chosenModel,
+    fallbacks: getSameFamilyFallbackModels(rawProvider, chosenModel),
+    usedFallback: true,
+  };
+}

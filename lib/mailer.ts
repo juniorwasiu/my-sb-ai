@@ -111,8 +111,11 @@ function formatInlineHtml(raw: string): string {
     '<strong style="color:#0f172a;font-weight:600;">$1</strong>',
   );
 
-  // 6. Italic *text*
-  out = out.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+  // 6. Italic *text* (avoid mangling multiplication expressions like 2 * 3 * 4)
+  out = out.replace(
+    /(^|[^*\w])\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*(?!\*)/g,
+    "$1<em>$2</em>",
+  );
 
   // 7. Restore stashed HTML tokens
   out = out.replace(
@@ -300,6 +303,7 @@ export function buildFormattedEmailHtml(input: {
   bookingCode?: string;
   ctaLabel?: string;
   ctaUrl?: string;
+  senderAddress?: string;
 }): string {
   const safeTitle = escapeHtml(sanitizePlainText(input.subject));
   const safeSubtitle = input.subtitle
@@ -370,7 +374,7 @@ export function buildFormattedEmailHtml(input: {
           </tr>
           <tr>
             <td style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:16px 28px;font-size:12px;color:#64748b;line-height:1.5;">
-              Sent via My AI Assistant (noreply@thebigverify.site).
+              Sent via My AI Assistant (${escapeHtml(sanitizePlainText(input.senderAddress || process.env.SMTP_OUTREACH_USER || "noreply@thebigverify.site"))}).
             </td>
           </tr>
         </table>
@@ -431,6 +435,7 @@ export async function sendFormattedEmail(
     bookingCode: input.bookingCode,
     ctaLabel: input.ctaLabel,
     ctaUrl: input.ctaUrl,
+    senderAddress: user,
   });
 
   let lastError = "Unknown SMTP error";
@@ -441,9 +446,9 @@ export async function sendFormattedEmail(
       port,
       secure,
       auth: { user, pass },
-      connectionTimeout: 12000,
-      greetingTimeout: 12000,
-      socketTimeout: 20000,
+      connectionTimeout: 6000,
+      greetingTimeout: 6000,
+      socketTimeout: 10000,
     });
 
     try {
@@ -463,6 +468,8 @@ export async function sendFormattedEmail(
       };
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
+    } finally {
+      transporter.close();
     }
   }
 

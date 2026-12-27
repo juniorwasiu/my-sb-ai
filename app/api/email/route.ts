@@ -1,9 +1,23 @@
 import { NextResponse } from "next/server";
 import { sendFormattedEmail } from "@/lib/mailer";
+import { checkRateLimit, rateLimitExceededResponse } from "@/lib/rate-limit";
+import { isAllowedRequestContext } from "../request-context";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
+  if (!isAllowedRequestContext(req)) {
+    return NextResponse.json(
+      { ok: false, error: "Forbidden request context." },
+      { status: 403 },
+    );
+  }
+
+  const limit = checkRateLimit(req, { key: "api:email", limit: 5, windowMs: 60_000 });
+  if (!limit.ok) {
+    return rateLimitExceededResponse(limit);
+  }
+
   const body = (await req.json().catch(() => null)) as Record<
     string,
     unknown

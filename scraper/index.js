@@ -15,11 +15,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const DATA_DIR =
-  process.env.SCRAPER_DATA_DIR ||
-  (process.env.NODE_ENV === 'production'
-    ? path.join(__dirname, 'data')
-    : path.join(os.homedir(), '.my-sb-ai-data'));
+const DEFAULT_DATA_DIR = path.join(os.homedir(), '.my-sb-ai-data');
+const DATA_DIR = process.env.SCRAPER_DATA_DIR
+  ? path.resolve(process.env.SCRAPER_DATA_DIR)
+  : DEFAULT_DATA_DIR;
 const RESULTS_DIR = path.join(DATA_DIR, 'results');
 const LIVE_FILE = path.join(DATA_DIR, 'live_matches.json');
 const ODDS_CACHE_FILE = path.join(DATA_DIR, 'odds_cache.json');
@@ -45,31 +44,50 @@ const VIRTUAL_LEAGUES = [
   { tournamentId: 'sv:league:5', league: 'France - Virtual' },
 ];
 
+const TOURNAMENT_ID_TO_LEAGUE = {
+  'sv:league:1': 'England - Virtual',
+  'sv:league:2': 'Spain - Virtual',
+  'sv:league:3': 'Italy - Virtual',
+  'sv:league:4': 'Germany - Virtual',
+  'sv:league:5': 'France - Virtual',
+};
+
+// Team codes that appear in two leagues (mon: Monza/Monaco, lev: Levante/Leverkusen)
+const AMBIGUOUS_TEAM_CODES = new Set(['mon', 'lev']);
+
 const LEAGUE_TEAMS = {
   'England - Virtual': [
-    'ars', 'ast', 'bha', 'bou', 'bre', 'bur', 'che', 'cov', 'cry', 'eve',
-    'for', 'ful', 'hul', 'ips', 'lee', 'lei', 'liv', 'mci', 'mun', 'new',
-    'nfo', 'sou', 'sun', 'tot', 'whu', 'wol',
+    'ars', 'ast', 'bha', 'bla', 'bou', 'bre', 'bur', 'car', 'che', 'cov',
+    'cry', 'der', 'eve', 'for', 'ful', 'hul', 'ips', 'lee', 'lei', 'liv',
+    'lut', 'man', 'mci', 'mid', 'mil', 'mun', 'new', 'nfo', 'nor', 'pre',
+    'qpr', 'she', 'sou', 'sto', 'sun', 'swa', 'tot', 'wat', 'wba', 'whu',
+    'wol',
   ],
   'Spain - Virtual': [
-    'ala', 'atm', 'bil', 'cel', 'elc', 'esp', 'fcb', 'get', 'gir', 'leg',
-    'lev', 'lpa', 'mal', 'mcf', 'osa', 'ovi', 'rac', 'ray', 'rbb', 'rcd',
-    'rma', 'rso', 'sev', 'vcf', 'vil', 'vll',
+    'ala', 'alb', 'alm', 'atm', 'bil', 'cad', 'cel', 'eib', 'elc', 'eld',
+    'esp', 'fcb', 'fer', 'get', 'gir', 'gra', 'hue', 'leg', 'lev', 'lpa',
+    'mal', 'mcf', 'mir', 'osa', 'ovi', 'rac', 'ray', 'rbb', 'rcd', 'rma',
+    'rso', 'sev', 'spo', 'ten', 'vcf', 'vil', 'vll', 'zar',
   ],
   'Italy - Virtual': [
-    'acm', 'ata', 'bfc', 'cag', 'com', 'emp', 'fio', 'fro', 'gen', 'int',
-    'juv', 'laz', 'lec', 'mon', 'nap', 'par', 'pis', 'rom', 'sas', 'tor',
-    'udi', 'usc', 'ven', 'ver',
+    'acm', 'ata', 'bar', 'bfc', 'cag', 'cat', 'cit', 'com', 'cos', 'cre',
+    'emp', 'fio', 'fro', 'gen', 'int', 'juv', 'laz', 'lec', 'mod', 'mon',
+    'nap', 'pal', 'par', 'pis', 'reg', 'rom', 'sal', 'sam', 'sas', 'spe',
+    'sud', 'tor', 'udi', 'usc', 'ven', 'ver',
   ],
   'France - Virtual': [
-    'amo', 'ang', 'ass', 'aux', 'b29', 'clt', 'hac', 'leh', 'len', 'lil',
-    'lor', 'lyo', 'met', 'mon', 'mtp', 'nan', 'nce', 'olm', 'pfc', 'psg',
-    'rei', 'ren', 'ste', 'str', 'tou',
+    'aja', 'amo', 'ang', 'ass', 'aux', 'b29', 'bas', 'bor', 'cae', 'clt',
+    'dij', 'dun', 'gre', 'gui', 'hac', 'lav', 'leh', 'len', 'lil', 'lor',
+    'lyo', 'mar', 'met', 'mon', 'mtp', 'nan', 'nce', 'nim', 'olm', 'pau',
+    'pfc', 'psg', 'que', 'rei', 'ren', 'rod', 'ste', 'str', 'tou', 'tro',
+    'val',
   ],
   'Germany - Virtual': [
-    'bmg', 'bmu', 'boc', 'bvb', 'dsc', 'fca', 'fch', 'hdh', 'hol', 'hsv',
-    'koe', 'lev', 'mai', 'pad', 'rbl', 'scf', 'sch', 'sge', 'stp', 'sve',
-    'svw', 'tsg', 'uni', 'vfb', 'wob',
+    'aug', 'bie', 'bmg', 'bmu', 'boc', 'bra', 'bvb', 'dar', 'dsc', 'elv',
+    'fca', 'fch', 'fur', 'han', 'hdh', 'her', 'hol', 'hsv', 'kai', 'kar',
+    'koe', 'lev', 'mag', 'mai', 'nur', 'osn', 'pad', 'rbl', 'ros', 'scf',
+    'sch', 'sge', 'stp', 'sve', 'svw', 'tsg', 'ulm', 'uni', 'vfb', 'wei',
+    'wob',
   ],
 };
 
@@ -136,7 +154,23 @@ function getAllowedSevenDaySet(now = new Date()) {
   return dates;
 }
 
-function detectLeague(fallbackLeague = '', homeTeam = '', awayTeam = '') {
+function detectLeague(fallbackLeague = '', homeTeam = '', awayTeam = '', tournamentId = '') {
+  // 1. Trust SportyBet tournamentId (sv:league:1..5) FIRST
+  const tid = String(tournamentId || '').trim().toLowerCase();
+  if (tid && TOURNAMENT_ID_TO_LEAGUE[tid]) {
+    return TOURNAMENT_ID_TO_LEAGUE[tid];
+  }
+
+  // 2. Trust explicit category / fallbackLeague name next
+  const lower = String(fallbackLeague || '').trim().toLowerCase();
+  if (lower && TOURNAMENT_ID_TO_LEAGUE[lower]) return TOURNAMENT_ID_TO_LEAGUE[lower];
+  if (lower.includes('england')) return 'England - Virtual';
+  if (lower.includes('spain')) return 'Spain - Virtual';
+  if (lower.includes('italy')) return 'Italy - Virtual';
+  if (lower.includes('germany')) return 'Germany - Virtual';
+  if (lower.includes('france')) return 'France - Virtual';
+
+  // 3. Fall back to LEAGUE_TEAMS lookup, avoiding ambiguous single-team collisions
   const h = String(homeTeam).trim().toLowerCase();
   const a = String(awayTeam).trim().toLowerCase();
 
@@ -144,14 +178,14 @@ function detectLeague(fallbackLeague = '', homeTeam = '', awayTeam = '') {
     if (teams.includes(h) && teams.includes(a)) return league;
   }
   for (const [league, teams] of Object.entries(LEAGUE_TEAMS)) {
-    if (teams.includes(h) || teams.includes(a)) return league;
+    const hMatch = h && !AMBIGUOUS_TEAM_CODES.has(h) && teams.includes(h);
+    const aMatch = a && !AMBIGUOUS_TEAM_CODES.has(a) && teams.includes(a);
+    if (hMatch || aMatch) return league;
   }
-  const lower = String(fallbackLeague).toLowerCase();
-  if (lower.includes('england')) return 'England - Virtual';
-  if (lower.includes('spain')) return 'Spain - Virtual';
-  if (lower.includes('italy')) return 'Italy - Virtual';
-  if (lower.includes('germany')) return 'Germany - Virtual';
-  if (lower.includes('france')) return 'France - Virtual';
+  for (const [league, teams] of Object.entries(LEAGUE_TEAMS)) {
+    if ((h && teams.includes(h)) || (a && teams.includes(a))) return league;
+  }
+
   return fallbackLeague || 'England - Virtual';
 }
 
@@ -161,9 +195,9 @@ function extractOdds(markets) {
 
   const m1x2 = markets.find((m) => String(m.id) === '1' || m.name === '1X2');
   if (m1x2 && Array.isArray(m1x2.outcomes) && m1x2.outcomes.length >= 3) {
-    const out1 = m1x2.outcomes.find((o) => o.id === '1' || o.desc === 'Home') || m1x2.outcomes[0];
-    const outX = m1x2.outcomes.find((o) => o.id === '2' || o.desc === 'Draw') || m1x2.outcomes[1];
-    const out2 = m1x2.outcomes.find((o) => o.id === '3' || o.desc === 'Away') || m1x2.outcomes[2];
+    const out1 = m1x2.outcomes.find((o) => String(o.id) === '1' || o.desc === 'Home') || m1x2.outcomes[0];
+    const outX = m1x2.outcomes.find((o) => String(o.id) === '2' || o.desc === 'Draw') || m1x2.outcomes[1];
+    const out2 = m1x2.outcomes.find((o) => String(o.id) === '3' || o.desc === 'Away') || m1x2.outcomes[2];
     const o1 = parseFloat(out1?.odds);
     const oX = parseFloat(outX?.odds);
     const o2 = parseFloat(out2?.odds);
@@ -186,6 +220,31 @@ function extractOdds(markets) {
     const un = parseFloat(underOut?.odds);
     if (!Number.isNaN(ov)) odds.over = ov;
     if (!Number.isNaN(un)) odds.under = un;
+  }
+
+  // Double Chance (marketId 10): 1X (Home or Draw), 12 (Home or Away), X2 (Draw or Away)
+  const mDC = markets.find((m) => String(m.id) === '10' || String(m.name || '').toLowerCase() === 'double chance');
+  if (mDC && Array.isArray(mDC.outcomes) && mDC.outcomes.length >= 2) {
+    const out1X = mDC.outcomes.find((o) => String(o.id) === '9' || /1x|home or draw/i.test(String(o.desc || '')));
+    const out12 = mDC.outcomes.find((o) => String(o.id) === '10' || /12|home or away/i.test(String(o.desc || '')));
+    const outX2 = mDC.outcomes.find((o) => String(o.id) === '11' || /x2|draw or away/i.test(String(o.desc || '')));
+    const o1X = parseFloat(out1X?.odds);
+    const o12 = parseFloat(out12?.odds);
+    const oX2 = parseFloat(outX2?.odds);
+    if (!Number.isNaN(o1X)) odds.dc_1x = o1X;
+    if (!Number.isNaN(o12)) odds.dc_12 = o12;
+    if (!Number.isNaN(oX2)) odds.dc_x2 = oX2;
+  }
+
+  // GG/NG (marketId 29)
+  const mGG = markets.find((m) => String(m.id) === '29' || /gg\/ng|both teams/i.test(String(m.name || '')));
+  if (mGG && Array.isArray(mGG.outcomes) && mGG.outcomes.length >= 2) {
+    const outGG = mGG.outcomes.find((o) => String(o.id) === '74' || /^(yes|gg)$/i.test(String(o.desc || '').trim()));
+    const outNG = mGG.outcomes.find((o) => String(o.id) === '76' || /^(no|ng)$/i.test(String(o.desc || '').trim()));
+    const oGG = parseFloat(outGG?.odds);
+    const oNG = parseFloat(outNG?.odds);
+    if (!Number.isNaN(oGG)) odds.gg = oGG;
+    if (!Number.isNaN(oNG)) odds.ng = oNG;
   }
 
   return Object.keys(odds).length > 0 ? odds : null;
@@ -286,20 +345,25 @@ async function pollLiveAndUpcoming() {
   const seenLiveIds = new Set();
   const seenUpcomingIds = new Set();
 
-  // 1. Real-time LIVE playing matches (liveOrPrematchEvents)
+  let liveFetchOk = false;
+  let upcomingFetchOk = false;
+
+  // 1. Real-time LIVE playing matches (liveOrPrematchEvents) with 1X2 (1), O/U (18), DC (10), GG/NG (29)
   try {
-    const liveUrl = `https://www.sportybet.com/api/ng/factsCenter/liveOrPrematchEvents?sportId=sr%3Asport%3A202120001&marketId=1%2C18&pageSize=100&pageNum=1&_t=${Date.now()}`;
+    const liveUrl = `https://www.sportybet.com/api/ng/factsCenter/liveOrPrematchEvents?sportId=sr%3Asport%3A202120001&marketId=1%2C18%2C10%2C29&pageSize=100&pageNum=1&_t=${Date.now()}`;
     const res = await fetch(liveUrl, {
       headers: SPORTYBET_HEADERS,
       signal: AbortSignal.timeout(10000),
     });
     if (res.ok) {
+      liveFetchOk = true;
       const json = await res.json();
       const tournaments = Array.isArray(json?.data)
         ? json.data
         : json?.data?.tournaments || [];
 
       for (const t of tournaments) {
+        const tId = String(t.id || '').trim();
         for (const ev of t.events || []) {
           const gameId = String(ev.gameId || '').trim();
           const home = String(ev.homeTeamName || '').trim();
@@ -310,7 +374,8 @@ async function pollLiveAndUpcoming() {
           const matchDate = toISODate(startDt);
           const matchTime = formatTime(startDt);
           const catName = t.categoryName || ev.sport?.category?.name || '';
-          const league = detectLeague(catName, home, away);
+          const evTournamentId = tId || String(ev.sport?.category?.tournament?.id || '').trim();
+          const league = detectLeague(catName, home, away, evTournamentId);
           const rawScore = ev.setScore ? String(ev.setScore).trim().replace(/\s+/g, '').replace(':', '-') : null;
           const htRaw = Array.isArray(ev.gameScore) && ev.gameScore[0] ? String(ev.gameScore[0]).trim() : '';
           const htScore = /^\d+\s*[:\-]\s*\d+$/.test(htRaw) ? htRaw.replace(/\s+/g, '').replace(':', '-') : null;
@@ -358,20 +423,22 @@ async function pollLiveAndUpcoming() {
     console.warn('[LivePoll] liveOrPrematchEvents warning:', err.message);
   }
 
-  // 2. Upcoming matches & pre-match 1X2 + O/U 2.5 odds (pcUpcomingEvents)
+  // 2. Upcoming matches & pre-match 1X2 (1), O/U (18), DC (10), GG/NG (29) odds (pcUpcomingEvents)
   try {
     for (let pageNum = 1; pageNum <= 4; pageNum++) {
-      const upUrl = `https://www.sportybet.com/api/ng/factsCenter/pcUpcomingEvents?sportId=sr%3Asport%3A202120001&marketId=1%2C18&pageSize=100&pageNum=${pageNum}&_t=${Date.now()}`;
+      const upUrl = `https://www.sportybet.com/api/ng/factsCenter/pcUpcomingEvents?sportId=sr%3Asport%3A202120001&marketId=1%2C18%2C10%2C29&pageSize=100&pageNum=${pageNum}&_t=${Date.now()}`;
       const res = await fetch(upUrl, {
         headers: SPORTYBET_HEADERS,
         signal: AbortSignal.timeout(10000),
       });
       if (!res.ok) break;
+      upcomingFetchOk = true;
       const json = await res.json();
       const tournaments = json?.data?.tournaments || [];
       let pageEvents = 0;
 
       for (const t of tournaments) {
+        const tId = String(t.id || '').trim();
         for (const ev of t.events || []) {
           pageEvents++;
           const gameId = String(ev.gameId || '').trim();
@@ -383,7 +450,8 @@ async function pollLiveAndUpcoming() {
           const matchDate = toISODate(startDt);
           const matchTime = formatTime(startDt);
           const catName = t.categoryName || ev.sport?.category?.name || '';
-          const league = detectLeague(catName, home, away);
+          const evTournamentId = tId || String(ev.sport?.category?.tournament?.id || '').trim();
+          const league = detectLeague(catName, home, away, evTournamentId);
           const odds = extractOdds(ev.markets);
 
           const record = {
@@ -423,12 +491,17 @@ async function pollLiveAndUpcoming() {
   assignRoundPositions(livePlaying);
   assignRoundPositions(upcoming);
 
-  // Preserve previous non-empty live/upcoming list on transient SportyBet rate-limit blips
+  // Preserve previous non-empty live/upcoming list on transient SportyBet blips,
+  // but track last_fresh_at separately so prolonged outages are never masked.
   const prevFeed = readJsonSafe(LIVE_FILE, null);
-  const prevAgeMs = prevFeed?.updated_at
-    ? Date.now() - Date.parse(prevFeed.updated_at)
+  const prevFreshIso = prevFeed?.last_fresh_at || prevFeed?.updated_at || null;
+  const prevAgeMs = prevFreshIso
+    ? Date.now() - Date.parse(prevFreshIso)
     : Number.MAX_SAFE_INTEGER;
   const canReusePrev = prevAgeMs < 90_000;
+
+  const hasFreshData = livePlaying.length > 0 || upcoming.length > 0;
+  const lastFreshAt = hasFreshData ? now.toISOString() : prevFreshIso;
 
   const finalLive =
     livePlaying.length > 0
@@ -446,6 +519,10 @@ async function pollLiveAndUpcoming() {
 
   const payload = {
     updated_at: now.toISOString(),
+    last_fresh_at: lastFreshAt,
+    live_fetch_ok: liveFetchOk,
+    upcoming_fetch_ok: upcomingFetchOk,
+    stale: !hasFreshData,
     today: todayISO,
     live_count: finalLive.length,
     upcoming_count: finalUpcoming.length,
@@ -476,68 +553,95 @@ async function syncResultsForDate(dateISO, maxPagesPerLeague = 10) {
 
   const leagueTasks = VIRTUAL_LEAGUES.map(async ({ tournamentId, league: defaultLeague }) => {
     const found = [];
+    let consecutiveFailures = 0;
+
     for (let pageNum = 1; pageNum <= maxPagesPerLeague; pageNum++) {
-      try {
-        const url = `https://www.sportybet.com/api/ng/factsCenter/eventResultList?pageNum=${pageNum}&pageSize=100&sportId=sr%3Asport%3A202120001&tournamentId=${encodeURIComponent(tournamentId)}&startTime=${startMs}&endTime=${endMs}&_t=${Date.now()}`;
-        const res = await fetch(url, {
-          headers: SPORTYBET_HEADERS,
-          signal: AbortSignal.timeout(12000),
-        });
-        if (!res.ok) break;
-        const json = await res.json();
-        const tournaments = json?.data?.tournaments || [];
-        if (!tournaments.length) break;
+      let json = null;
+      let lastErr = null;
 
-        let pageCount = 0;
-        for (const t of tournaments) {
-          for (const ev of t.events || []) {
-            pageCount++;
-            const gameId = String(ev.gameId || '').trim();
-            const rawScore = String(ev.setScore || '').trim();
-            if (!gameId || !rawScore || !/^\d+\s*[:\-]\s*\d+$/.test(rawScore)) continue;
-
-            const score = rawScore.replace(/\s+/g, '').replace(':', '-');
-            const htRaw =
-              (Array.isArray(ev.gameScore) && ev.gameScore[0] ? String(ev.gameScore[0]).trim() : '') ||
-              (Array.isArray(ev.regularTimeScore) && ev.regularTimeScore[0]
-                ? String(ev.regularTimeScore[0]).trim()
-                : '');
-            const htScore = /^\d+\s*[:\-]\s*\d+$/.test(htRaw)
-              ? htRaw.replace(/\s+/g, '').replace(':', '-')
-              : null;
-
-            const home = String(ev.homeTeamName || '').trim();
-            const away = String(ev.awayTeamName || '').trim();
-            const catName = t.categoryName || ev.sport?.category?.name || defaultLeague;
-            const league = detectLeague(catName, home, away);
-
-            const startDt = ev.estimateStartTime ? new Date(ev.estimateStartTime) : new Date(startMs);
-            const matchDate = toISODate(startDt);
-            const matchTime = formatTime(startDt);
-
-            if (matchDate !== dateISO) continue;
-
-            const prev = byId.get(gameId);
-            const odds = prev?.odds || lookupOdds(gameId, matchDate, home, away, matchTime) || null;
-
-            found.push({
-              game_id: gameId,
-              league,
-              match_date: matchDate,
-              match_time: matchTime,
-              home_team: home,
-              away_team: away,
-              score,
-              ht_score: htScore,
-              odds,
-              status: 'COMPLETED',
-            });
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const url = `https://www.sportybet.com/api/ng/factsCenter/eventResultList?pageNum=${pageNum}&pageSize=100&sportId=sr%3Asport%3A202120001&tournamentId=${encodeURIComponent(tournamentId)}&startTime=${startMs}&endTime=${endMs}&_t=${Date.now()}`;
+          const res = await fetch(url, {
+            headers: SPORTYBET_HEADERS,
+            signal: AbortSignal.timeout(12000),
+          });
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+          json = await res.json();
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
           }
         }
-        if (pageCount < 100) break;
-      } catch {
-        break;
       }
+
+      if (lastErr || !json) {
+        consecutiveFailures++;
+        console.warn(
+          `[ResultsPoll] ${defaultLeague} ${dateISO} page ${pageNum} failed after retries:`,
+          lastErr ? lastErr.message : 'empty response',
+        );
+        if (consecutiveFailures >= 2) break;
+        continue;
+      }
+
+      consecutiveFailures = 0;
+      const tournaments = json?.data?.tournaments || [];
+      if (!tournaments.length) break;
+
+      let pageCount = 0;
+      for (const t of tournaments) {
+        const tId = String(t.id || tournamentId).trim();
+        for (const ev of t.events || []) {
+          pageCount++;
+          const gameId = String(ev.gameId || '').trim();
+          const rawScore = String(ev.setScore || '').trim();
+          if (!gameId || !rawScore || !/^\d+\s*[:\-]\s*\d+$/.test(rawScore)) continue;
+
+          const score = rawScore.replace(/\s+/g, '').replace(':', '-');
+          const htRaw =
+            (Array.isArray(ev.gameScore) && ev.gameScore[0] ? String(ev.gameScore[0]).trim() : '') ||
+            (Array.isArray(ev.regularTimeScore) && ev.regularTimeScore[0]
+              ? String(ev.regularTimeScore[0]).trim()
+              : '');
+          const htScore = /^\d+\s*[:\-]\s*\d+$/.test(htRaw)
+            ? htRaw.replace(/\s+/g, '').replace(':', '-')
+            : null;
+
+          const home = String(ev.homeTeamName || '').trim();
+          const away = String(ev.awayTeamName || '').trim();
+          const catName = t.categoryName || ev.sport?.category?.name || defaultLeague;
+          const league = detectLeague(catName, home, away, tId);
+
+          const startDt = ev.estimateStartTime ? new Date(ev.estimateStartTime) : new Date(startMs);
+          const matchDate = toISODate(startDt);
+          const matchTime = formatTime(startDt);
+
+          if (matchDate !== dateISO) continue;
+
+          const prev = byId.get(gameId);
+          const odds = prev?.odds || lookupOdds(gameId, matchDate, home, away, matchTime) || null;
+
+          found.push({
+            game_id: gameId,
+            league,
+            match_date: matchDate,
+            match_time: matchTime,
+            home_team: home,
+            away_team: away,
+            score,
+            ht_score: htScore,
+            odds,
+            status: 'COMPLETED',
+          });
+        }
+      }
+      if (pageCount < 100) break;
     }
     return found;
   });
@@ -590,6 +694,8 @@ function updateStatusFile(extra = {}) {
     live_count: live.live_count || 0,
     upcoming_count: live.upcoming_count || 0,
     last_live_poll: live.updated_at,
+    last_fresh_at: live.last_fresh_at || live.updated_at || null,
+    stale: Boolean(live.stale),
     total_results_7d: totalResults,
     days,
     updated_at: new Date().toISOString(),
@@ -632,9 +738,21 @@ async function safeResultsTick() {
   if (isResultsPolling) return;
   isResultsPolling = true;
   try {
+    const now = new Date();
     const { allowedDates } = pruneOldFiles();
     const todayISO = allowedDates[0];
     const res = await syncResultsForDate(todayISO, 3);
+
+    // During the first 15 minutes past midnight, also sync yesterday so 23:55-23:59 matches are never lost
+    const minutesSinceMidnight = now.getHours() * 60 + now.getMinutes();
+    if (minutesSinceMidnight < 15 && allowedDates.length >= 2) {
+      const yesterdayISO = allowedDates[1];
+      const yRes = await syncResultsForDate(yesterdayISO, 3);
+      if (yRes.newlyAdded > 0) {
+        console.log(`[ResultsPoll] Midnight rollover (${yesterdayISO}): ${yRes.total} total (+${yRes.newlyAdded} new)`);
+      }
+    }
+
     updateStatusFile();
     if (res.newlyAdded > 0) {
       console.log(`[ResultsPoll] Today (${todayISO}): ${res.total} total (+${res.newlyAdded} new)`);

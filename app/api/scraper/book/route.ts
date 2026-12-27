@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { checkRateLimit, rateLimitExceededResponse } from "@/lib/rate-limit";
 import {
   bookVFootballSelections,
   verifyBookingCode,
 } from "@/lib/sporty-booker";
+import { isAllowedRequestContext } from "../../request-context";
 
 export const dynamic = "force-dynamic";
 
@@ -20,21 +22,45 @@ const SelectionSchema = z.object({
   pick: z.string().min(1, "pick is required"),
 });
 
+const BookingSourceSchema = z.enum(["chat", "lab", "live", "match", "api"]);
+
 const BookRequestSchema = z.union([
   z.object({
     selections: z.array(SelectionSchema).min(1),
     region: z.string().optional(),
+    source: BookingSourceSchema.optional(),
+    label: z.string().max(120).optional(),
   }),
   z.object({
     selection: SelectionSchema,
     region: z.string().optional(),
+    source: BookingSourceSchema.optional(),
+    label: z.string().max(120).optional(),
   }),
   SelectionSchema.extend({
     region: z.string().optional(),
+    source: BookingSourceSchema.optional(),
+    label: z.string().max(120).optional(),
   }),
 ]);
 
 export async function POST(req: Request) {
+  if (!isAllowedRequestContext(req)) {
+    return NextResponse.json(
+      { ok: false, error: "Forbidden request context." },
+      { status: 403 },
+    );
+  }
+
+  const rl = checkRateLimit(req, {
+    key: "api:scraper:book:post",
+    limit: 15,
+    windowMs: 60_000,
+  });
+  if (!rl.ok) {
+    return rateLimitExceededResponse(rl);
+  }
+
   let body: unknown;
   try {
     body = await req.json();
@@ -59,6 +85,8 @@ export async function POST(req: Request) {
 
   const data = parsed.data;
   const region = data.region;
+  const source = data.source ?? "api";
+  const label = data.label;
   const selections =
     "selections" in data
       ? data.selections
@@ -66,7 +94,10 @@ export async function POST(req: Request) {
         ? [data.selection]
         : [data];
 
-  const result = await bookVFootballSelections(selections, region);
+  const result = await bookVFootballSelections(selections, region, {
+    source,
+    label,
+  });
   if (!result.ok) {
     return NextResponse.json(result, { status: 400 });
   }
@@ -75,6 +106,22 @@ export async function POST(req: Request) {
 }
 
 export async function GET(req: Request) {
+  if (!isAllowedRequestContext(req)) {
+    return NextResponse.json(
+      { ok: false, error: "Forbidden request context." },
+      { status: 403 },
+    );
+  }
+
+  const rl = checkRateLimit(req, {
+    key: "api:scraper:book:get",
+    limit: 15,
+    windowMs: 60_000,
+  });
+  if (!rl.ok) {
+    return rateLimitExceededResponse(rl);
+  }
+
   const { searchParams } = new URL(req.url);
   const code = searchParams.get("code") || searchParams.get("shareCode") || "";
   const region = searchParams.get("region") || "ng";

@@ -18,7 +18,7 @@
     "@ai-sdk/google": "^4.0.149",
     "@ai-sdk/openai": "^4.0.138",
     "@ai-sdk/openai-compatible": "^3.0.112",
-    "@assistant-ui/ai-sdk": "latest",
+    "@assistant-ui/ai-sdk": "0.0.26",
     "@assistant-ui/react": "^0.16.0",
     "@assistant-ui/react-markdown": "^0.14.31",
     "@base-ui/react": "^1.10.0",
@@ -36,7 +36,7 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
-    "@assistant-ui/next": "latest",
+    "@assistant-ui/next": "0.0.28",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^26.6.12",
     "@types/nodemailer": "^8.0.2",

@@ -93,7 +93,7 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
   },
   {
     command: "/over-position",
-    aliases: ["/over-pos", "/over", "/under-position"],
+    aliases: ["/over-pos", "/over", "/under-position", "/under"],
     category: "Position Tracking",
     shortDesc: "Track Over 2.5 / Under 2.5 & goal totals at a position",
     meaning:
@@ -109,7 +109,7 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
   },
   {
     command: "/btts-position",
-    aliases: ["/btts-pos", "/gg-position"],
+    aliases: ["/btts-pos", "/gg-position", "/btts", "/gg"],
     category: "Position Tracking",
     shortDesc: "Track Both Teams To Score (GG / NG) at a position",
     meaning:
@@ -311,13 +311,15 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
     command: "/open",
     aliases: ["/go", "/visit"],
     category: "Team & Utility",
-    shortDesc: "Open any project page (live, results, sportybet, booking link) in a new tab",
+    shortDesc: "Open any project page (live, results, lab, monitor, sportybet, booking link) in a new tab",
     meaning:
-      "Triggers your browser to open any page in this project (/live, /results, /, /api/scraper/status), SportyBet vFootball, or a booking code URL in a new tab.",
-    syntax: "/open <live|results|chat|sportybet|status|booking-code|url>",
+      "Triggers your browser to open any page in this project (/live, /results, /lab, /monitor, /, /api/scraper/status), SportyBet vFootball, or a booking code URL in a new tab.",
+    syntax: "/open <live|results|lab|monitor|chat|sportybet|status|booking-code|url>",
     examples: [
       "/open live",
       "/open results",
+      "/open lab",
+      "/open monitor",
       "/open sportybet",
     ],
     aiDirective:
@@ -395,8 +397,8 @@ export function resolveInstantCommandHelp(userText: string): string | null {
     return formatAllCommandsHelp();
   }
 
-  // Matches `@@`, `@@ /position`, `@@/position`, `@@position`, or `... @@/position`
-  const atMatch = trimmed.match(/@@\s*(\/?[a-z0-9-]+)?/i);
+  // Matches standalone `@@`, `@@ /position`, `@@/position`, or `@@position`
+  const atMatch = trimmed.match(/^@@(?:\s*(\/?[a-z0-9-]+))?$/i);
   if (!atMatch) return null;
 
   const target = (atMatch[1] || "").trim();
