@@ -1496,7 +1496,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         baseUrl: {
           type: "string",
           description:
-            "Optional base URL (e.g. 'http://localhost:3000' or 'https://your-domain.com') to resolve relative paths into full URLs.",
+            "Optional base URL (e.g. 'https://ai.socialxchange.xyz' or 'http://localhost:3000') to resolve relative paths into full URLs.",
         },
       },
       additionalProperties: false,

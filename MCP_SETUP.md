@@ -53,13 +53,13 @@ Use this config in Claude Desktop, Cursor, Antigravity, Windsurf, or any MCP cli
 }
 ```
 
-### Production / Coolify (`https://your-coolify-domain/api/mcp`)
+### Production / Coolify (`https://ai.socialxchange.xyz/api/mcp`)
 
 ```json
 {
   "mcpServers": {
     "my-sb-ai": {
-      "url": "https://your-coolify-domain/api/mcp",
+      "url": "https://ai.socialxchange.xyz/api/mcp",
       "headers": {
         "Authorization": "Bearer YOUR_MCP_API_TOKEN"
       }
@@ -73,7 +73,7 @@ You can also pass `"x-mcp-token": "YOUR_MCP_API_TOKEN"` instead of the `Authoriz
 Quick `curl` health check:
 
 ```bash
-curl -s -H "Authorization: Bearer YOUR_MCP_API_TOKEN" https://your-coolify-domain/api/mcp
+curl -s -H "Authorization: Bearer YOUR_MCP_API_TOKEN" https://ai.socialxchange.xyz/api/mcp
 ```
 
 ---

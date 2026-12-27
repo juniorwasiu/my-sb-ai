@@ -50,6 +50,13 @@ export const PROJECT_LINKS: ProjectLink[] = [
     keywords: ["lab run", "run detail", "lab detail", "/lab/"],
   },
   {
+    id: "mcp",
+    label: "MCP Keys & Setup",
+    url: "/mcp",
+    description: "Generate and revoke MCP API keys, test live MCP connection, and copy client configs for all 15 tools",
+    keywords: ["mcp", "mcp key", "api key", "token", "setup", "/mcp"],
+  },
+  {
     id: "monitor",
     label: "VPS Monitor",
     url: "/monitor",

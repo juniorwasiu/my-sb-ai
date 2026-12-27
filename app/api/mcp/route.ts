@@ -1,4 +1,5 @@
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { verifyMcpToken } from "@/lib/mcp-keys";
 import {
   JSON_RPC_ERRORS,
   getMcpServerMetadata,
@@ -24,12 +25,6 @@ function withCors(headers: Record<string, string> = {}): Record<string, string> 
   return { ...CORS_HEADERS, ...headers };
 }
 
-function constantTimeTokenMatch(provided: string, expected: string): boolean {
-  const providedDigest = createHash("sha256").update(provided, "utf8").digest();
-  const expectedDigest = createHash("sha256").update(expected, "utf8").digest();
-  return timingSafeEqual(providedDigest, expectedDigest);
-}
-
 function extractRequestToken(req: Request): string {
   const authHeader = req.headers.get("authorization")?.trim();
   if (authHeader) {
@@ -46,57 +41,49 @@ function extractRequestToken(req: Request): string {
 }
 
 function authorizeMcpRequest(req: Request): Response | null {
-  const isProd = process.env.NODE_ENV === "production";
-  const mcpToken = process.env.MCP_API_TOKEN?.trim() || "";
-  const appAccessKey = process.env.APP_ACCESS_KEY?.trim() || "";
-  const expectedToken = mcpToken || appAccessKey;
+  const providedToken = extractRequestToken(req);
+  const check = verifyMcpToken(providedToken);
 
-  if (!expectedToken) {
-    if (isProd) {
-      return Response.json(
-        {
-          jsonrpc: "2.0",
-          id: null,
-          error: {
-            code: -32000,
-            message:
-              "MCP server authentication is not configured. Set MCP_API_TOKEN in your environment.",
-          },
-        },
-        {
-          status: 503,
-          headers: withCors({ "Cache-Control": "no-store" }),
-        },
-      );
-    }
-    // Local development without MCP_API_TOKEN or APP_ACCESS_KEY configured:
-    // allow localhost testing smoothly.
+  if (check.authorized) {
     return null;
   }
 
-  const providedToken = extractRequestToken(req);
-  if (!providedToken || !constantTimeTokenMatch(providedToken, expectedToken)) {
+  if (check.reason === "unconfigured_prod") {
     return Response.json(
       {
         jsonrpc: "2.0",
         id: null,
         error: {
-          code: -32001,
+          code: -32000,
           message:
-            "Unauthorized: provide a valid token via Authorization: Bearer <token> or x-mcp-token header.",
+            "MCP server authentication is not configured. Generate a key on /mcp or set MCP_API_TOKEN in your environment.",
         },
       },
       {
-        status: 401,
-        headers: withCors({
-          "WWW-Authenticate": 'Bearer realm="my-sb-ai-mcp"',
-          "Cache-Control": "no-store",
-        }),
+        status: 503,
+        headers: withCors({ "Cache-Control": "no-store" }),
       },
     );
   }
 
-  return null;
+  return Response.json(
+    {
+      jsonrpc: "2.0",
+      id: null,
+      error: {
+        code: -32001,
+        message:
+          "Unauthorized: provide a valid key via Authorization: Bearer <token> or x-mcp-token header.",
+      },
+    },
+    {
+      status: 401,
+      headers: withCors({
+        "WWW-Authenticate": 'Bearer realm="my-sb-ai-mcp"',
+        "Cache-Control": "no-store",
+      }),
+    },
+  );
 }
 
 function enforceRateLimit(req: Request): Response | null {
