@@ -184,6 +184,23 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
       "The user invoked /streak. Call scan_all_positions_streaks for the requested league and lastN (default 15). Rank the top active streaks and longest droughts across positions 1 to 10 clearly.",
   },
   {
+    command: "/lab",
+    aliases: ["/die", "/run-lab", "/analyze"],
+    category: "Position Tracking",
+    shortDesc: "Run automated Pattern Lab analyses, book real SportyBet codes, and save to /lab (0 AI memory impact)",
+    meaning:
+      "Runs the automated Pattern Lab without touching AI memory or consuming AI tokens. Use /lab by itself to run 5 automated position pattern analyses across Daily, Mid-Week (3-day), and 7-Day windows across ALL leagues and each individual league, prioritizing proven 100% working strategies, booking real SportyBet codes, and saving every run to /lab. Use /lab <spec> (for example /lab england over 2.5 or /lab 2.5) to run a targeted scoped analysis (which also auto-runs the full 5-strategy /lab first if Lab is not active yet).",
+    syntax: "/lab [min odd e.g. 2.5 | league | market | pos #]",
+    examples: [
+      "/lab",
+      "/lab 2.5",
+      "/lab england over 2.5 min 3.5",
+      "/lab spain 12 @3.0",
+    ],
+    aiDirective:
+      "Intercepted directly on the server with zero LLM calls and zero effect on AI memory.",
+  },
+  {
     command: "/live",
     category: "Live & Results",
     shortDesc: "Show all currently playing live matches right now",
@@ -273,6 +290,22 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
     ],
     aiDirective:
       "The user invoked /email. Gather any requested data with your tools first if needed, then call send_email with a clear subject, well-structured content (tables, bullets, headings, zero em-dashes), and optional CTA button link.",
+  },
+  {
+    command: "/recall",
+    aliases: ["/remember", "/use-lab"],
+    category: "Team & Utility",
+    shortDesc: "Attach verified working /lab analyses, top-ranked strategies, and 80%+ winners to this AI chat turn",
+    meaning:
+      "Reads verified working /lab analyses, top-ranked strategies (All-Time and Today), and settled 80%+ winning slips from the Pattern Lab store and attaches them to your current AI conversation so the assistant can use proven patterns to aid your prompt.",
+    syntax: "/recall [your question or betting request]",
+    examples: [
+      "/recall what are the strongest working strategies right now?",
+      "/remember build a 3-leg slip from today's top 80%+ winners",
+      "/use-lab compare England and Spain working patterns",
+    ],
+    aiDirective:
+      "The user invoked /recall. Use the injected verified Pattern Lab context (and call recall_lab_winners if you need to inspect or filter specific leagues, rankings, or 80%+ winners) to ground your advice in proven working /lab strategies.",
   },
   {
     command: "/open",

@@ -27,6 +27,7 @@ import {
   BreadcrumbPage,
 } from "@/components/ui/breadcrumb";
 import { AppNav, MobileBottomNav } from "@/components/app-nav";
+import { LabStatusPill } from "@/components/lab-status-pill";
 import { ModelSettings } from "@/components/model-settings";
 import { OpenLinkTool } from "@/components/open-link-tool";
 import { SavedResponsesDrawer } from "@/components/saved-responses";
@@ -191,6 +192,7 @@ export const Assistant = () => {
               />
               <AppNav className="hidden md:flex" />
               <div className="ml-auto flex min-w-0 items-center gap-1.5 sm:gap-2">
+                <LabStatusPill />
                 <ChatTokenSummaryBadge />
                 <ModelSettings
                   settings={settings}

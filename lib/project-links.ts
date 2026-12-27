@@ -36,6 +36,20 @@ export const PROJECT_LINKS: ProjectLink[] = [
     keywords: ["match", "match detail", "details", "game", "/match"],
   },
   {
+    id: "lab",
+    label: "Pattern Lab",
+    url: "/lab",
+    description: "Automated Pattern Lab runs, strategy rankings, 80%+ elite winners, and real SportyBet booking codes",
+    keywords: ["lab", "pattern lab", "die", "recall", "strategies", "/lab"],
+  },
+  {
+    id: "lab-run-detail",
+    label: "Pattern Lab Run Detail",
+    url: "/lab/<runId>",
+    description: "Dedicated deep-dive detail page for a specific Pattern Lab run with all analyses, timeframe stats, and booked legs",
+    keywords: ["lab run", "run detail", "lab detail", "/lab/"],
+  },
+  {
     id: "monitor",
     label: "VPS Monitor",
     url: "/monitor",
@@ -91,6 +105,10 @@ export function resolveProjectLink(target: string): {
     const matchDetail = raw.match(/^\/match\/([^/?#]+)/i);
     if (matchDetail) {
       return { url: raw, label: `Match Detail #${decodeURIComponent(matchDetail[1])}` };
+    }
+    const labDetail = raw.match(/^\/lab\/([^/?#]+)/i);
+    if (labDetail) {
+      return { url: raw, label: `Lab Run ${decodeURIComponent(labDetail[1])}` };
     }
     const match = PROJECT_LINKS.find((l) => l.url === raw);
     return { url: raw, label: match?.label ?? raw };
