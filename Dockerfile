@@ -34,15 +34,14 @@ COPY --from=builder --chown=nextjs:nodejs /app/package.json ./package.json
 COPY --from=builder --chown=nextjs:nodejs /app/next.config.ts ./next.config.ts
 COPY --from=builder --chown=nextjs:nodejs /app/.next ./.next
 COPY --from=builder --chown=nextjs:nodejs /app/scraper/index.js ./scraper/index.js
+COPY --from=builder --chown=nextjs:nodejs /app/mcp ./mcp
 COPY --from=builder --chown=nextjs:nodejs /app/start.sh ./start.sh
 
 RUN sed -i 's/\r$//' start.sh \
   && chmod +x start.sh \
   && mkdir -p /app/scraper/data/results \
   && chown nextjs:nodejs /app \
-  && chown -R nextjs:nodejs /app/scraper /app/start.sh
-
-USER nextjs
+  && chown -R nextjs:nodejs /app/scraper /app/mcp /app/start.sh
 
 EXPOSE 3000
 

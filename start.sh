@@ -4,6 +4,15 @@ set -e
 DATA_DIR="${SCRAPER_DATA_DIR:-/app/scraper/data}"
 mkdir -p "$DATA_DIR" "$DATA_DIR/results"
 
+# Fix Coolify persistent volume ownership when mounted as root, then drop to non-root nextjs (1001)
+RUN_AS=""
+if [ "$(id -u)" = "0" ]; then
+  chown -R 1001:1001 "$DATA_DIR" 2>/dev/null || chmod -R 777 "$DATA_DIR" 2>/dev/null || true
+  if command -v setpriv >/dev/null 2>&1; then
+    RUN_AS="setpriv --reuid=1001 --regid=1001 --clear-groups"
+  fi
+fi
+
 SCRAPER_PID=""
 WEB_PID=""
 
@@ -22,11 +31,11 @@ cleanup() {
 trap cleanup SIGTERM SIGINT
 
 echo "[Startup] Launching 7-day rolling file scraper in background..."
-node /app/scraper/index.js &
+$RUN_AS node /app/scraper/index.js &
 SCRAPER_PID=$!
 
 echo "[Startup] Launching Next.js production server on port ${PORT:-3000}..."
-./node_modules/.bin/next start -H 0.0.0.0 -p "${PORT:-3000}" &
+$RUN_AS ./node_modules/.bin/next start -H 0.0.0.0 -p "${PORT:-3000}" &
 WEB_PID=$!
 
 # Keep container alive; exit if either process crashes so Coolify auto-restarts
