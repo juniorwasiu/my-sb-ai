@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import {
   ArrowLeft,
   BarChart3,
@@ -216,14 +216,40 @@ const QUICK_BOOK_MARKETS = [
 
 export default function MatchDetailPage() {
   const params = useParams<{ gameId: string }>();
+  const router = useRouter();
   const gameId = typeof params?.gameId === "string" ? params.gameId : "";
 
+  const [fromPath, setFromPath] = React.useState<string | null>(null);
   const [data, setData] = React.useState<MatchDetailApiResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
   const [bookState, setBookState] = React.useState<QuickBookState | null>(null);
   const [copiedCode, setCopiedCode] = React.useState<string | null>(null);
   const inFlightRef = React.useRef(false);
+
+  React.useEffect(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const rawFrom = sp.get("from");
+      if (rawFrom && rawFrom.startsWith("/") && !rawFrom.startsWith("//")) {
+        setFromPath(rawFrom);
+      }
+    } catch {
+      // Ignore URL parsing errors
+    }
+  }, []);
+
+  const handleBackNavigation = React.useCallback(() => {
+    if (fromPath) {
+      if (typeof window !== "undefined" && window.history.length > 1) {
+        router.back();
+        return;
+      }
+      router.push(fromPath);
+      return;
+    }
+    router.push(data?.match?.status === "COMPLETED" ? "/results" : "/live");
+  }, [fromPath, router, data?.match?.status]);
 
   const fetchMatch = React.useCallback(
     async (isManual = false) => {
@@ -380,17 +406,26 @@ export default function MatchDetailPage() {
     .split(/\s+/)
     .filter(Boolean);
 
+  const backLabel = fromPath?.startsWith("/lab/")
+    ? "Back to Run"
+    : fromPath?.startsWith("/lab")
+      ? "Pattern Lab"
+      : match?.status === "COMPLETED"
+        ? "Results"
+        : "Live";
+
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground">
       <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b bg-background/95 px-3 py-2.5 backdrop-blur sm:px-4 sm:py-3">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-          <Link
-            href={match?.status === "COMPLETED" ? "/results" : "/live"}
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          <button
+            type="button"
+            onClick={handleBackNavigation}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             <ArrowLeft className="size-3.5" />
-            <span>{match?.status === "COMPLETED" ? "Results" : "Live"}</span>
-          </Link>
+            <span>{backLabel}</span>
+          </button>
           <div className="min-w-0 truncate text-sm font-semibold">
             Match #{gameId || "..."}
           </div>
@@ -427,9 +462,23 @@ export default function MatchDetailPage() {
                 "This match ID was not found in the current live feed or 7-day results window."}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2">
+              {fromPath && (
+                <button
+                  type="button"
+                  onClick={handleBackNavigation}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground"
+                >
+                  <ArrowLeft className="size-3.5" />
+                  <span>{backLabel}</span>
+                </button>
+              )}
               <Link
                 href="/live"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground"
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium ${
+                  fromPath
+                    ? "border hover:bg-muted"
+                    : "bg-primary text-primary-foreground"
+                }`}
               >
                 <Radio className="size-3.5" />
                 Open Live Matches

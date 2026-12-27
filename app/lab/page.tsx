@@ -284,7 +284,39 @@ function getSettlementBadgeClass(status: SettlementSummary["status"]): string {
 export default function PatternLabPage() {
   const [data, setData] = React.useState<LabDashboardPayload | null>(null);
   const [loading, setLoading] = React.useState(true);
-  const [activeTab, setActiveTab] = React.useState<LabTab>("runs");
+  const [activeTab, setActiveTabState] = React.useState<LabTab>("runs");
+  const setActiveTab = React.useCallback((tab: LabTab) => {
+    setActiveTabState(tab);
+    try {
+      const url = new URL(window.location.href);
+      if (tab === "runs") {
+        url.searchParams.delete("tab");
+      } else {
+        url.searchParams.set("tab", tab);
+      }
+      window.history.replaceState(null, "", url.pathname + url.search);
+    } catch {
+      // Ignore history errors
+    }
+  }, []);
+
+  React.useEffect(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const tabParam = sp.get("tab");
+      if (
+        tabParam === "runs" ||
+        tabParam === "bookings" ||
+        tabParam === "rankings" ||
+        tabParam === "elite80" ||
+        tabParam === "timeframes"
+      ) {
+        setActiveTabState(tabParam);
+      }
+    } catch {
+      // Ignore URL parsing errors
+    }
+  }, []);
   const [rankSort, setRankSort] = React.useState<RankSort>("all_time");
   const [timeframeFilter, setTimeframeFilter] =
     React.useState<TimeframeFilter>("ALL");
@@ -981,8 +1013,8 @@ export default function PatternLabPage() {
               const roi = bs?.roiPct ?? 0;
               return (
                 <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-                  <div className="min-w-0 rounded-xl border border-zinc-200 bg-card p-3 shadow-sm dark:border-zinc-800">
-                    <div className="truncate text-[11px] text-muted-foreground sm:text-xs">
+                  <div className="min-w-0 rounded-xl border border-emerald-400/80 bg-card p-3 shadow-md shadow-emerald-500/15 dark:border-emerald-600/80 dark:shadow-emerald-500/10">
+                    <div className="truncate text-[11px] font-medium text-emerald-700 sm:text-xs dark:text-emerald-400">
                       Full Codes Won
                     </div>
                     <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -1142,10 +1174,15 @@ export default function PatternLabPage() {
               <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
                 {(bookingsData?.bookings ?? []).map((booking) => {
                   const statusMeta = getTrackedCodeStatusMeta(booking.status);
+                  const isCodeWon = booking.status === "WON";
                   return (
                     <article
                       key={booking.id}
-                      className="flex min-w-0 flex-col justify-between gap-3 rounded-2xl border border-zinc-200 bg-card p-3.5 shadow-sm sm:p-4 dark:border-zinc-800"
+                      className={`flex min-w-0 flex-col justify-between gap-3 rounded-2xl border bg-card p-3.5 sm:p-4 ${
+                        isCodeWon
+                          ? "border-emerald-400/80 shadow-md shadow-emerald-500/15 dark:border-emerald-600/80 dark:shadow-emerald-500/10"
+                          : "border-zinc-200 shadow-sm dark:border-zinc-800"
+                      }`}
                     >
                       <div className="flex min-w-0 flex-col gap-2.5">
                         {/* Header row: Booking Code + Source + Full Code Status */}
@@ -1223,7 +1260,7 @@ export default function PatternLabPage() {
                                 <div className="min-w-0 flex-1">
                                   {leg.gameId ? (
                                     <Link
-                                      href={`/match/${leg.gameId}`}
+                                      href={`/match/${leg.gameId}?from=${encodeURIComponent("/lab?tab=bookings")}`}
                                       className="block truncate font-semibold text-primary hover:underline"
                                     >
                                       {leg.home} vs {leg.away}
@@ -1341,11 +1378,18 @@ export default function PatternLabPage() {
                   );
                   const runLegs = run.analyses.flatMap((a) => a.booking.legs);
                   const runMetrics = extractEvRoi(run.settlement, run, runLegs);
+                  const wonCodesInRun = run.analyses.filter(
+                    (a) => getFullCodeStatus(a.settlement).label === "CODE WON",
+                  ).length;
 
                   return (
                     <article
                       key={run.id}
-                      className="flex min-w-0 flex-col justify-between gap-3 rounded-2xl border border-zinc-200 bg-card p-3.5 shadow-sm sm:p-4 dark:border-zinc-800"
+                      className={`flex min-w-0 flex-col justify-between gap-3 rounded-2xl border bg-card p-3.5 sm:p-4 ${
+                        wonCodesInRun > 0
+                          ? "border-emerald-400/80 shadow-md shadow-emerald-500/15 dark:border-emerald-600/80 dark:shadow-emerald-500/10"
+                          : "border-zinc-200 shadow-sm dark:border-zinc-800"
+                      }`}
                     >
                       <div className="flex min-w-0 flex-col gap-2.5">
                         <div className="flex flex-wrap items-start justify-between gap-2">

@@ -712,8 +712,8 @@ export default function LabRunDetailPage() {
 
               {/* Settlement Strip */}
               <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
-                <div className="rounded-xl border bg-muted/30 p-2.5 text-center">
-                  <div className="text-[11px] text-muted-foreground">
+                <div className="rounded-xl border border-emerald-400/80 bg-emerald-500/5 p-2.5 text-center shadow-sm shadow-emerald-500/15 dark:border-emerald-600/80">
+                  <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
                     Full Codes Won
                   </div>
                   <div className="mt-0.5 font-mono text-lg font-bold text-emerald-600 dark:text-emerald-400">
@@ -814,11 +814,17 @@ export default function LabRunDetailPage() {
                   analysis,
                   analysis.booking.legs,
                 );
+                const analysisCodeWon =
+                  getFullCodeStatus(analysis.settlement).label === "CODE WON";
 
                 return (
                   <article
                     key={analysis.id}
-                    className="flex min-w-0 flex-col gap-4 rounded-2xl border border-zinc-200 bg-card p-4 shadow-sm sm:p-5 dark:border-zinc-800"
+                    className={`flex min-w-0 flex-col gap-4 rounded-2xl border bg-card p-4 sm:p-5 ${
+                      analysisCodeWon
+                        ? "border-emerald-400/80 shadow-md shadow-emerald-500/15 dark:border-emerald-600/80 dark:shadow-emerald-500/10"
+                        : "border-zinc-200 shadow-sm dark:border-zinc-800"
+                    }`}
                   >
                     {/* Top row */}
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -995,7 +1001,13 @@ export default function LabRunDetailPage() {
                     )}
 
                     {/* Real SportyBet Booking Code Box */}
-                    <div className="flex flex-col gap-3 rounded-xl border border-primary/25 bg-primary/5 p-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div
+                      className={`flex flex-col gap-3 rounded-xl border p-3 sm:flex-row sm:items-center sm:justify-between ${
+                        analysisCodeWon
+                          ? "border-emerald-400/80 bg-emerald-500/10 shadow-sm shadow-emerald-500/15 dark:border-emerald-600/80"
+                          : "border-primary/25 bg-primary/5"
+                      }`}
+                    >
                       <div className="flex min-w-0 items-center gap-2.5">
                         <Ticket className="size-5 shrink-0 text-primary" />
                         <div className="min-w-0 flex-1">
@@ -1141,13 +1153,13 @@ export default function LabRunDetailPage() {
                               </div>
 
                               <Link
-                                href={`/match/${leg.game_id}`}
+                                href={`/match/${leg.game_id}?from=${encodeURIComponent(`/lab/${run.id}`)}`}
                                 className="inline-flex min-w-0 items-center gap-1.5 text-xs font-semibold text-primary hover:underline"
                               >
                                 <span className="min-w-0 break-words">
                                   {leg.home_team} vs {leg.away_team}
                                 </span>
-                                <ExternalLink className="size-3 shrink-0" />
+                                <ArrowRight className="size-3 shrink-0" />
                               </Link>
 
                               <div className="grid grid-cols-3 gap-1.5 rounded-lg border bg-background/70 px-2 py-1.5 text-[11px]">
@@ -1209,13 +1221,13 @@ export default function LabRunDetailPage() {
                                   </td>
                                   <td className="px-3 py-2 font-medium">
                                     <Link
-                                      href={`/match/${leg.game_id}`}
+                                      href={`/match/${leg.game_id}?from=${encodeURIComponent(`/lab/${run.id}`)}`}
                                       className="inline-flex items-center gap-1 text-primary hover:underline"
                                     >
                                       <span>
                                         {leg.home_team} vs {leg.away_team}
                                       </span>
-                                      <ExternalLink className="size-3" />
+                                      <ArrowRight className="size-3" />
                                     </Link>
                                     <span className="ml-2 font-mono text-[10px] text-muted-foreground">
                                       Pos #{leg.position} | #{leg.game_id}
