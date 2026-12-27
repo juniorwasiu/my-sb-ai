@@ -79,7 +79,7 @@ export default function ResultsPage() {
         date: dateFilter,
         league,
         search: debouncedSearch,
-        limit: "500",
+        limit: dateFilter === "ALL" ? "5000" : "2500",
       });
       const res = await fetch(`/api/scraper/results?${params.toString()}`, {
         cache: "no-store",

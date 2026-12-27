@@ -534,9 +534,14 @@ async function pollLiveAndUpcoming() {
   return payload;
 }
 
+function buildResultKey(item) {
+  return `${String(item.league || '').toLowerCase()}|${item.match_date}|${item.match_time}|${String(item.home_team || '').toLowerCase()}|${String(item.away_team || '').toLowerCase()}`;
+}
+
 /**
  * Fetches completed results for a single YYYY-MM-DD date across all 5 virtual leagues
  * and merges them into scraper/data/results/YYYY-MM-DD.json.
+ * Paces league/page fetches gently so cloud/VPS IPs are not rate-limited by SportyBet.
  */
 async function syncResultsForDate(dateISO, maxPagesPerLeague = 10) {
   ensureDirs();
@@ -546,13 +551,16 @@ async function syncResultsForDate(dateISO, maxPagesPerLeague = 10) {
 
   const filePath = path.join(RESULTS_DIR, `${dateISO}.json`);
   const existing = readJsonSafe(filePath, { date: dateISO, updated_at: null, count: 0, matches: [] });
-  const byId = new Map();
+  const byKey = new Map();
   for (const item of existing.matches || []) {
-    if (item.game_id) byId.set(item.game_id, item);
+    if (item.game_id && item.home_team && item.away_team) {
+      byKey.set(buildResultKey(item), item);
+    }
   }
 
-  const leagueTasks = VIRTUAL_LEAGUES.map(async ({ tournamentId, league: defaultLeague }) => {
-    const found = [];
+  const allFetched = [];
+
+  for (const { tournamentId, league: defaultLeague } of VIRTUAL_LEAGUES) {
     let consecutiveFailures = 0;
 
     for (let pageNum = 1; pageNum <= maxPagesPerLeague; pageNum++) {
@@ -575,7 +583,7 @@ async function syncResultsForDate(dateISO, maxPagesPerLeague = 10) {
         } catch (err) {
           lastErr = err;
           if (attempt < 2) {
-            await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+            await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
           }
         }
       }
@@ -624,10 +632,11 @@ async function syncResultsForDate(dateISO, maxPagesPerLeague = 10) {
 
           if (matchDate !== dateISO) continue;
 
-          const prev = byId.get(gameId);
+          const key = `${league.toLowerCase()}|${matchDate}|${matchTime}|${home.toLowerCase()}|${away.toLowerCase()}`;
+          const prev = byKey.get(key);
           const odds = prev?.odds || lookupOdds(gameId, matchDate, home, away, matchTime) || null;
 
-          found.push({
+          allFetched.push({
             game_id: gameId,
             league,
             match_date: matchDate,
@@ -642,19 +651,21 @@ async function syncResultsForDate(dateISO, maxPagesPerLeague = 10) {
         }
       }
       if (pageCount < 100) break;
+      await new Promise((r) => setTimeout(r, 120));
     }
-    return found;
-  });
 
-  const allFetched = (await Promise.all(leagueTasks)).flat();
+    await new Promise((r) => setTimeout(r, 150));
+  }
+
   let newlyAdded = 0;
 
   for (const m of allFetched) {
-    if (!byId.has(m.game_id)) newlyAdded++;
-    byId.set(m.game_id, m);
+    const key = buildResultKey(m);
+    if (!byKey.has(key)) newlyAdded++;
+    byKey.set(key, m);
   }
 
-  const merged = Array.from(byId.values()).sort(
+  const merged = Array.from(byKey.values()).sort(
     (a, b) =>
       b.match_time.localeCompare(a.match_time) ||
       a.league.localeCompare(b.league) ||
@@ -710,10 +721,42 @@ async function runBackfillSevenDays() {
   console.log(`[Scraper] Syncing 7-day rolling window: ${allowedDates[allowedDates.length - 1]} to ${allowedDates[0]}`);
   for (let i = 0; i < allowedDates.length; i++) {
     const dateISO = allowedDates[i];
-    const maxPages = i === 0 ? 15 : 15;
-    const res = await syncResultsForDate(dateISO, maxPages);
+    const res = await syncResultsForDate(dateISO, 15);
     console.log(`[Scraper] Results ${dateISO}: ${res.total} matches (+${res.newlyAdded} new)`);
     updateStatusFile();
+    if (i < allowedDates.length - 1) {
+      await new Promise((r) => setTimeout(r, 350));
+    }
+  }
+}
+
+let isHealingHistory = false;
+
+/**
+ * Periodically heals any past day in the 7-day window that is missing or incomplete
+ * (e.g. after a transient SportyBet rate limit during container boot).
+ */
+async function healIncompletePastDays() {
+  if (isHealingHistory) return;
+  isHealingHistory = true;
+  try {
+    const { allowedDates } = pruneOldFiles();
+    // Skip index 0 (today, still in progress); check the 6 completed past days
+    for (let i = 1; i < allowedDates.length; i++) {
+      const dateISO = allowedDates[i];
+      const existing = readJsonSafe(path.join(RESULTS_DIR, `${dateISO}.json`), null);
+      const count = existing?.count || 0;
+      if (count < 1600) {
+        const res = await syncResultsForDate(dateISO, 15);
+        console.log(`[HistoryHeal] ${dateISO}: ${count} -> ${res.total} matches (+${res.newlyAdded} new)`);
+        updateStatusFile();
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+  } catch (err) {
+    console.warn('[HistoryHeal] Error:', err.message);
+  } finally {
+    isHealingHistory = false;
   }
 }
 
@@ -785,6 +828,7 @@ async function main() {
 
   setInterval(safeLiveTick, LIVE_POLL_INTERVAL_MS);
   setInterval(safeResultsTick, RESULTS_POLL_INTERVAL_MS);
+  setInterval(healIncompletePastDays, 5 * 60 * 1000);
   setInterval(() => {
     pruneOldFiles();
     updateStatusFile();
