@@ -46,7 +46,7 @@ type LabTab = "runs" | "bookings" | "rankings" | "elite80" | "timeframes";
 type RunCompletionFilter = "all" | "completed" | "active";
 type RankSort = "all_time" | "today";
 type TimeframeFilter = "ALL" | LabTimeframe;
-type BookingSourceFilter = "all" | "chat" | "lab" | "live" | "match";
+type BookingSourceFilter = "all" | "chat" | "lab" | "live" | "match" | "mcp";
 type BookingStatusFilter = "all" | "WON" | "LOST" | "PENDING";
 
 interface ReuseBannerState {
@@ -185,6 +185,8 @@ function getTrackedSourceLabel(source: BookingSource): string {
       return "Live";
     case "match":
       return "Match";
+    case "mcp":
+      return "MCP";
     default:
       return "API";
   }
@@ -200,6 +202,8 @@ function getTrackedSourceBadgeClass(source: BookingSource): string {
       return "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400";
     case "match":
       return "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-400";
+    case "mcp":
+      return "border-cyan-500/30 bg-cyan-500/10 text-cyan-700 dark:text-cyan-400";
     default:
       return "border-zinc-200 bg-muted/50 text-muted-foreground dark:border-zinc-800";
   }
@@ -1148,6 +1152,7 @@ export default function PatternLabPage() {
                     { value: "lab", label: "Lab" },
                     { value: "live", label: "Live" },
                     { value: "match", label: "Match" },
+                    { value: "mcp", label: "MCP" },
                   ] as const
                 ).map((opt) => (
                   <Button

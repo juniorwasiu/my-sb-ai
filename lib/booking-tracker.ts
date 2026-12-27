@@ -10,7 +10,7 @@ import {
 export const BOOKED_CODES_FILE = path.join(SCRAPER_DATA_DIR, "booked_codes.json");
 const MAX_TRACKED_BOOKINGS = 500;
 
-export type BookingSource = "chat" | "lab" | "live" | "match" | "api";
+export type BookingSource = "chat" | "lab" | "live" | "match" | "api" | "mcp";
 
 export interface TrackedBookingLeg {
   gameId: string;
@@ -110,6 +110,7 @@ const VALID_SOURCES: readonly BookingSource[] = [
   "live",
   "match",
   "api",
+  "mcp",
 ];
 
 // In-process serialized write queue for booked_codes.json mutations

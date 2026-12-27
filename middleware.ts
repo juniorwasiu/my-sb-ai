@@ -12,7 +12,8 @@ export function middleware(req: NextRequest) {
   const accessKey = process.env.APP_ACCESS_KEY?.trim();
 
   // In production, when APP_ACCESS_KEY is configured, enforce it on /api/* routes
-  // (allowing GET /api/scraper/live through for container healthchecks).
+  // (allowing GET /api/scraper/live through for container healthchecks, and
+  // /api/mcp which enforces its own dedicated MCP_API_TOKEN / Bearer auth).
   if (
     process.env.NODE_ENV === "production" &&
     accessKey &&
@@ -20,8 +21,10 @@ export function middleware(req: NextRequest) {
   ) {
     const isHealthcheck =
       req.method === "GET" && pathname === "/api/scraper/live";
+    const isMcpEndpoint =
+      pathname === "/api/mcp" || pathname.startsWith("/api/mcp/");
 
-    if (!isHealthcheck) {
+    if (!isHealthcheck && !isMcpEndpoint) {
       const headerKey = req.headers.get("x-app-access-key")?.trim();
       const cookieKey = req.cookies.get("app_access_key")?.value?.trim();
       if (headerKey !== accessKey && cookieKey !== accessKey) {

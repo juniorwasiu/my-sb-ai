@@ -6,6 +6,7 @@
     "dev": "next dev --turbopack",
     "scraper": "node scraper/index.js",
     "scraper:once": "node scraper/index.js --once",
+    "mcp": "node --no-warnings mcp/stdio-server.ts",
     "build": "next build",
     "start": "next start",
     "lint": "oxlint && oxfmt --check",
