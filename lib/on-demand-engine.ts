@@ -39,6 +39,10 @@ export interface CompactPickRecommendation {
   pick: string;
   odd: number;
   impliedProbPct: number;
+  fairProbPct: number;
+  marketMarginPct: number;
+  provenAdjustmentPct: number;
+  estimatedProb: number;
   estimatedHitPct: number;
   edgePct: number;
   sampleSize: number;
@@ -91,6 +95,11 @@ export interface OnDemandBookOrPaperResult {
     market: string;
     pick: string;
     odd: number;
+    impliedProbPct: number;
+    fairProbPct: number;
+    marketMarginPct: number;
+    provenAdjustmentPct: number;
+    estimatedHitPct: number;
     patternName: string;
     patternState: string;
   }>;
@@ -292,81 +301,226 @@ export function isStrictlyPreMatchOdds(
   return { valid: false, reason: "INPLAY_EXCLUDED" };
 }
 
-function extractMarketOddFromEvent(ev: VFootballEvent, pick: string): number | null {
-  const p = pick.trim().toLowerCase();
-  for (const m of ev.markets || []) {
-    const id = String(m.id || "");
-    const spec = String(m.specifier || "").toLowerCase();
-    for (const o of m.outcomes || []) {
-      if (o.isActive !== undefined && Number(o.isActive) !== 1) continue;
-      const d = String(o.desc || "").toLowerCase();
-      const odd = Number(o.odds);
-      if (!Number.isFinite(odd) || odd <= 1.01) continue;
+export interface LegOddsEstimate {
+  odd: number;
+  impliedProb: number;
+  fairProb: number;
+  marketOverround: number;
+  marketMarginPct: number;
+  completeMarket: boolean;
+}
 
-      if (id === "1") {
-        if ((p === "1" || p === "home") && (d === "home" || d === "1")) return odd;
-        if ((p === "x" || p === "draw") && (d === "draw" || d === "x")) return odd;
-        if ((p === "2" || p === "away") && (d === "away" || d === "2")) return odd;
-      } else if (id === "10") {
-        if (p === "1x" && (d.includes("home or draw") || d === "1x")) return odd;
-        if (p === "12" && (d.includes("home or away") || d === "12")) return odd;
-        if (p === "x2" && (d.includes("draw or away") || d === "x2")) return odd;
-      } else if (id === "18") {
-        if ((p === "over 1.5" || p === "1.5") && spec.includes("1.5") && d.includes("over")) return odd;
-        if (p === "under 1.5" && spec.includes("1.5") && d.includes("under")) return odd;
-        if (p === "over 2.5" && spec.includes("2.5") && d.includes("over")) return odd;
-        if (p === "under 2.5" && spec.includes("2.5") && d.includes("under")) return odd;
-      } else if (id === "19" && spec.includes("1.5")) {
-        if ((p === "home over 1.5" || p === "home 1.5") && d.includes("over")) return odd;
-      } else if (id === "20" && spec.includes("1.5")) {
-        if ((p === "away over 1.5" || p === "away 1.5") && d.includes("over")) return odd;
-      } else if (id === "29") {
-        if ((p === "gg" || p === "btts") && (d === "yes" || d === "gg")) return odd;
-        if (p === "ng" && (d === "no" || d === "ng")) return odd;
+/**
+ * Computes a leg's probability strictly from THAT match's pre-match odds
+ * with bookmaker margin (overround) removed. Never uses generic market hit rates.
+ *
+ * Guarantees: fairProb <= 1 / odd (never exceeds raw odds-implied probability).
+ */
+export function estimateFairProbFromEvent(
+  ev: VFootballEvent,
+  pick: string,
+): LegOddsEstimate | null {
+  const p = pick.trim().toLowerCase();
+  const findOutcome = (
+    marketId: string,
+    specIncludes: string | null,
+    matchDesc: (d: string) => boolean,
+  ): number | null => {
+    for (const m of ev.markets || []) {
+      if (String(m.id || "") !== marketId) continue;
+      const spec = String(m.specifier || "").toLowerCase();
+      if (specIncludes && !spec.includes(specIncludes)) continue;
+      for (const o of m.outcomes || []) {
+        if (o.isActive !== undefined && Number(o.isActive) !== 1) continue;
+        const d = String(o.desc || "").toLowerCase();
+        const odd = Number(o.odds);
+        if (!Number.isFinite(odd) || odd <= 1.01) continue;
+        if (matchDesc(d)) return odd;
       }
     }
+    return null;
+  };
+
+  let targetOdd: number | null = null;
+  let marketSum = 0;
+  let expectedSum = 1;
+  let completeMarket = false;
+
+  if (p === "1" || p === "home" || p === "x" || p === "draw" || p === "2" || p === "away") {
+    const o1 = findOutcome("1", null, (d) => d === "home" || d === "1");
+    const ox = findOutcome("1", null, (d) => d === "draw" || d === "x");
+    const o2 = findOutcome("1", null, (d) => d === "away" || d === "2");
+    targetOdd =
+      p === "1" || p === "home" ? o1 : p === "x" || p === "draw" ? ox : o2;
+    if (o1 && ox && o2) {
+      marketSum = 1 / o1 + 1 / ox + 1 / o2;
+      expectedSum = 1;
+      completeMarket = true;
+    }
+  } else if (p === "1x" || p === "12" || p === "x2") {
+    const o1x = findOutcome("10", null, (d) => d.includes("home or draw") || d === "1x");
+    const o12 = findOutcome("10", null, (d) => d.includes("home or away") || d === "12");
+    const ox2 = findOutcome("10", null, (d) => d.includes("draw or away") || d === "x2");
+    targetOdd = p === "1x" ? o1x : p === "12" ? o12 : ox2;
+    if (o1x && o12 && ox2) {
+      // Sum of true Double Chance probabilities (1X + 12 + X2) = 2.0
+      marketSum = 1 / o1x + 1 / o12 + 1 / ox2;
+      expectedSum = 2;
+      completeMarket = true;
+    }
+  } else if (p === "over 1.5" || p === "1.5" || p === "under 1.5") {
+    const ov = findOutcome("18", "1.5", (d) => d.includes("over"));
+    const un = findOutcome("18", "1.5", (d) => d.includes("under"));
+    targetOdd = p === "under 1.5" ? un : ov;
+    if (ov && un) {
+      marketSum = 1 / ov + 1 / un;
+      expectedSum = 1;
+      completeMarket = true;
+    }
+  } else if (p === "over 2.5" || p === "under 2.5") {
+    const ov = findOutcome("18", "2.5", (d) => d.includes("over"));
+    const un = findOutcome("18", "2.5", (d) => d.includes("under"));
+    targetOdd = p === "under 2.5" ? un : ov;
+    if (ov && un) {
+      marketSum = 1 / ov + 1 / un;
+      expectedSum = 1;
+      completeMarket = true;
+    }
+  } else if (p === "home over 1.5" || p === "home 1.5" || p === "home under 1.5") {
+    const ov = findOutcome("19", "1.5", (d) => d.includes("over"));
+    const un = findOutcome("19", "1.5", (d) => d.includes("under"));
+    targetOdd = p === "home under 1.5" ? un : ov;
+    if (ov && un) {
+      marketSum = 1 / ov + 1 / un;
+      expectedSum = 1;
+      completeMarket = true;
+    }
+  } else if (p === "away over 1.5" || p === "away 1.5" || p === "away under 1.5") {
+    const ov = findOutcome("20", "1.5", (d) => d.includes("over"));
+    const un = findOutcome("20", "1.5", (d) => d.includes("under"));
+    targetOdd = p === "away under 1.5" ? un : ov;
+    if (ov && un) {
+      marketSum = 1 / ov + 1 / un;
+      expectedSum = 1;
+      completeMarket = true;
+    }
+  } else if (p === "gg" || p === "btts" || p === "ng") {
+    const gg = findOutcome("29", null, (d) => d === "yes" || d === "gg");
+    const ng = findOutcome("29", null, (d) => d === "no" || d === "ng");
+    targetOdd = p === "ng" ? ng : gg;
+    if (gg && ng) {
+      marketSum = 1 / gg + 1 / ng;
+      expectedSum = 1;
+      completeMarket = true;
+    }
+  }
+
+  if (!targetOdd) return null;
+
+  const impliedProb = 1 / targetOdd;
+  const rawOverround = completeMarket ? marketSum / expectedSum : 1.06;
+  const marketOverround = Math.max(1.0, rawOverround);
+  // Margin-removed fair probability, strictly <= impliedProb
+  const fairProb = Math.min(impliedProb, impliedProb / marketOverround);
+
+  return {
+    odd: Number(targetOdd.toFixed(2)),
+    impliedProb,
+    fairProb,
+    marketOverround,
+    marketMarginPct: Number(((marketOverround - 1) * 100).toFixed(2)),
+    completeMarket,
+  };
+}
+
+function normalizePickCode(pick: string): string {
+  const p = pick.trim().toLowerCase();
+  if (p === "home" || p === "1") return "1";
+  if (p === "draw" || p === "x") return "X";
+  if (p === "away" || p === "2") return "2";
+  if (p === "1x") return "1X";
+  if (p === "12") return "12";
+  if (p === "x2") return "X2";
+  if (p === "1.5" || p === "over 1.5") return "Over 1.5";
+  if (p === "under 1.5") return "Under 1.5";
+  if (p === "over 2.5") return "Over 2.5";
+  if (p === "under 2.5") return "Under 2.5";
+  if (p === "home 1.5" || p === "home over 1.5") return "Home Over 1.5";
+  if (p === "away 1.5" || p === "away over 1.5") return "Away Over 1.5";
+  if (p === "gg" || p === "btts") return "GG";
+  if (p === "ng") return "NG";
+  return pick.trim();
+}
+
+function findMatchingProvenPattern(
+  ev: VFootballEvent,
+  pick: string,
+  odd: number,
+  provenPatterns: PatternRecord[],
+): PatternRecord | null {
+  const normPick = normalizePickCode(pick);
+  for (const pat of provenPatterns) {
+    if (pat.lifecycleState !== "PROVEN") continue;
+    const unseen = pat.scores?.unseenPicks ?? 0;
+    const roi = pat.scores?.allTime?.roiPct ?? 0;
+    if (unseen < 1000 || roi <= 0) continue;
+    if (normalizePickCode(pat.pick) !== normPick) continue;
+
+    let matchesAll = true;
+    for (const c of pat.conditions || []) {
+      if (c.field === "league" && String(c.value).toLowerCase() !== ev.league.toLowerCase()) {
+        matchesAll = false;
+        break;
+      }
+      if (c.field === "odds_range") {
+        if (c.op === "gte" && odd < Number(c.value)) {
+          matchesAll = false;
+          break;
+        }
+        if (c.op === "lte" && odd > Number(c.value)) {
+          matchesAll = false;
+          break;
+        }
+        if (c.op === "between" && Array.isArray(c.value) && c.value.length === 2) {
+          if (odd < Number(c.value[0]) || odd > Number(c.value[1])) {
+            matchesAll = false;
+            break;
+          }
+        }
+      }
+    }
+    if (matchesAll) return pat;
   }
   return null;
 }
 
 /**
- * Code-only ranking of upcoming open fixtures using Phase 2 survivors
- * (league goal profiles + pre-match team strength from recent history + open odds).
- * Never sends raw rows to AI; returns compact top picks only.
+ * Shared leg probability estimator used by BOTH analyse_matches and book_or_paper_slip:
+ * 1. Computes each leg's fair probability from THAT match's pre-match odds with margin removed.
+ * 2. Adjusts ONLY if an owner pattern has cleared PROVEN unseen testing (1,000+ unseen picks, ROI > 0).
+ * 3. With no PROVEN pattern, estimatedProb === fairProb <= 1 / odd (never inflates hit chance).
  */
-function rankUpcomingCandidates(
+export function rankUpcomingCandidates(
   upcoming: VFootballEvent[],
-  filter?: { league?: string | null; pick?: string | null },
+  filter?: {
+    league?: string | null;
+    pick?: string | null;
+    ownerPatterns?: PatternRecord[];
+    dedupeByEvent?: boolean;
+  },
   maxCandidates = 15,
 ): CompactPickRecommendation[] {
-  const results = readAllSevenDayResults();
-  const teamPpg = new Map<string, { n: number; pts: number; over25: number; over15: number }>();
-  for (const r of results) {
-    const scoreMatch = String(r.score || "").match(/^(\d+)-(\d+)$/);
-    if (!scoreMatch) continue;
-    const hg = Number(scoreMatch[1]);
-    const ag = Number(scoreMatch[2]);
-    const o25 = hg + ag >= 3 ? 1 : 0;
-    const o15 = hg + ag >= 2 ? 1 : 0;
-
-    for (const [team, pts] of [
-      [r.home_team, hg > ag ? 3 : hg === ag ? 1 : 0],
-      [r.away_team, ag > hg ? 3 : hg === ag ? 1 : 0],
-    ] as Array<[string, number]>) {
-      const k = `${r.league}|${team}`;
-      const acc = teamPpg.get(k) || { n: 0, pts: 0, over25: 0, over15: 0 };
-      acc.n++;
-      acc.pts += pts;
-      acc.over25 += o25;
-      acc.over15 += o15;
-      teamPpg.set(k, acc);
-    }
-  }
-
   const nowMs = Date.now();
   const candidatePicks = filter?.pick
     ? [filter.pick]
-    : ["1", "2", "12", "1X", "X2", "Over 2.5", "Over 1.5", "GG"];
+    : ["1", "2", "12", "1X", "X2", "Over 1.5", "Over 2.5", "Under 2.5", "GG", "NG", "Home Over 1.5", "Away Over 1.5"];
+
+  const provenPatterns = (filter?.ownerPatterns || []).filter(
+    (p) =>
+      p.lifecycleState === "PROVEN" &&
+      (p.scores?.unseenPicks ?? 0) >= 1000 &&
+      (p.scores?.allTime?.roiPct ?? 0) > 0,
+  );
 
   const scored: CompactPickRecommendation[] = [];
 
@@ -380,56 +534,34 @@ function rankUpcomingCandidates(
       continue;
     }
 
-    const hs = teamPpg.get(`${ev.league}|${ev.homeTeam}`);
-    const as = teamPpg.get(`${ev.league}|${ev.awayTeam}`);
-    const sampleSize = Math.min(hs?.n ?? 0, as?.n ?? 0);
-    const ppgDiff =
-      hs && as && hs.n >= 5 && as.n >= 5 ? hs.pts / hs.n - as.pts / as.n : 0;
-    const combinedO25 =
-      hs && as && hs.n >= 5 && as.n >= 5
-        ? ((hs.over25 / hs.n + as.over25 / as.n) / 2) * 100
-        : ev.league.startsWith("England")
-          ? 53.2
-          : ev.league.startsWith("Spain")
-            ? 41.2
-            : 46.7;
-    const combinedO15 =
-      hs && as && hs.n >= 5 && as.n >= 5
-        ? ((hs.over15 / hs.n + as.over15 / as.n) / 2) * 100
-        : 72.0;
-
     for (const pick of candidatePicks) {
-      const odd = extractMarketOddFromEvent(ev, pick);
-      if (!odd) continue;
-      const impliedProbPct = Number(((1 / odd) * 100).toFixed(2));
+      const est = estimateFairProbFromEvent(ev, pick);
+      if (!est) continue;
 
-      // Conservative pre-match estimate anchored to Phase 2 baselines + team strength
-      let estHitPct = impliedProbPct - 1.5;
-      let patternName = `${ev.league.replace(" - Virtual", "")} Strength/Odds Screen`;
-      if (pick === "1" && ppgDiff >= 0.35) {
-        estHitPct = Math.min(62, 48 + ppgDiff * 10);
-        patternName = "Strong Home vs Weak Away (Phase 2 Survivor)";
-      } else if (pick === "2" && ppgDiff <= -0.35) {
-        estHitPct = Math.min(58, 45 + Math.abs(ppgDiff) * 10);
-        patternName = "Weak Home vs Strong Away (Phase 2 Survivor)";
-      } else if (pick === "Over 2.5") {
-        estHitPct = Number(combinedO25.toFixed(1));
-        patternName = `${ev.league.replace(" - Virtual", "")} Goal Profile (O2.5)`;
-      } else if (pick === "Over 1.5" || pick === "1.5") {
-        estHitPct = Number(combinedO15.toFixed(1));
-        patternName = `${ev.league.replace(" - Virtual", "")} Goal Profile (O1.5)`;
-      } else if (pick === "12") {
-        estHitPct = ev.league.startsWith("England") ? 75.3 : 73.6;
-        patternName = "Double Chance 12 (Home or Away)";
-      } else if (pick === "1X") {
-        estHitPct = 65.8 + Math.max(-5, Math.min(8, ppgDiff * 8));
-        patternName = "Double Chance 1X (Home or Draw)";
-      } else if (pick === "X2") {
-        estHitPct = 60.6 + Math.max(-5, Math.min(8, -ppgDiff * 8));
-        patternName = "Double Chance X2 (Draw or Away)";
+      const matchedProven = findMatchingProvenPattern(ev, pick, est.odd, provenPatterns);
+      let estimatedProb = est.fairProb;
+      let provenAdjustmentPct = 0;
+      let patternName = "Vig-removed pre-match odds (no PROVEN pattern)";
+      let patternState = "NONE";
+      let sampleSize = 0;
+
+      if (matchedProven) {
+        const unseenWinRate = (matchedProven.scores?.allTime?.winRatePct ?? 0) / 100;
+        const unseenEdge = Math.max(0, unseenWinRate - est.fairProb);
+        // Shrinkage adjustment: apply at most 50% of measured unseen edge, capped at +8%
+        const adj = Math.min(0.08, unseenEdge * 0.5);
+        estimatedProb = Math.min(0.95, est.fairProb + adj);
+        provenAdjustmentPct = Number((adj * 100).toFixed(2));
+        patternName = matchedProven.name;
+        patternState = "PROVEN";
+        sampleSize = matchedProven.scores?.unseenPicks ?? 0;
       }
 
-      const edgePct = Number((estHitPct - impliedProbPct).toFixed(2));
+      const impliedProbPct = Number((est.impliedProb * 100).toFixed(2));
+      const fairProbPct = Number((est.fairProb * 100).toFixed(2));
+      const estimatedHitPct = Number((estimatedProb * 100).toFixed(2));
+      const edgePct = Number(((estimatedProb - est.impliedProb) * 100).toFixed(2));
+
       scored.push({
         fixtureKey: `${ev.league.toLowerCase()}|${ev.matchDate}|${ev.matchTime}|${ev.homeTeam.toLowerCase()}|${ev.awayTeam.toLowerCase()}`,
         gameId: ev.gameId,
@@ -440,25 +572,152 @@ function rankUpcomingCandidates(
         kickoff: `${ev.matchDate} ${ev.matchTime}`,
         market: pick,
         pick,
-        odd: Number(odd.toFixed(2)),
+        odd: est.odd,
         impliedProbPct,
-        estimatedHitPct: Number(estHitPct.toFixed(1)),
+        fairProbPct,
+        marketMarginPct: est.marketMarginPct,
+        provenAdjustmentPct,
+        estimatedProb,
+        estimatedHitPct,
         edgePct,
         sampleSize,
         patternName,
-        patternState: "TESTING",
+        patternState,
       });
     }
   }
 
-  // Deduplicate to best pick per eventId, sorted by edgePct descending
+  // Sort by edgePct descending (lowest vig / highest PROVEN edge first), then fairProbPct descending
+  scored.sort(
+    (a, b) =>
+      b.edgePct - a.edgePct ||
+      a.marketMarginPct - b.marketMarginPct ||
+      b.fairProbPct - a.fairProbPct,
+  );
+
+  if (filter?.dedupeByEvent === false) {
+    return scored.slice(0, maxCandidates);
+  }
+
+  // Deduplicate to best pick per eventId
   const bestByEvent = new Map<string, CompactPickRecommendation>();
-  for (const s of scored.sort((a, b) => b.edgePct - a.edgePct || b.sampleSize - a.sampleSize)) {
+  for (const s of scored) {
     if (!bestByEvent.has(s.eventId)) {
       bestByEvent.set(s.eventId, s);
     }
   }
   return Array.from(bestByEvent.values()).slice(0, maxCandidates);
+}
+
+/**
+ * Beam-search subset selector for targetOdds:
+ * - Enforces at most 1 leg per eventId.
+ * - Aims to land inside [targetOdds * 0.95, targetOdds * 1.10] (e.g. 9.5 to 11.0 for "10 odds").
+ * - Among in-band slips, maximizes slip probability (lowest total vig / highest estimatedProb).
+ * - If no slip lands inside the tight band, picks the closest achievable slip to targetOdds.
+ */
+export function selectLegsForTargetOdds(
+  candidates: CompactPickRecommendation[],
+  targetOdds: number,
+  maxLegs = 8,
+): CompactPickRecommendation[] {
+  if (!candidates.length) return [];
+  const lowBand = targetOdds * 0.95;
+  const highBand = targetOdds * 1.1;
+
+  // Build a diverse pool across events: up to 1 best-vig pick per odds tier per event
+  const tierOf = (odd: number) =>
+    odd <= 1.45 ? 0 : odd <= 1.85 ? 1 : odd <= 2.4 ? 2 : odd <= 3.3 ? 3 : 4;
+  const byEventTier = new Map<string, CompactPickRecommendation>();
+  const eventCount = new Map<string, number>();
+  for (const c of candidates) {
+    if (c.odd > targetOdds * 1.15) continue;
+    const tk = `${c.eventId}|${tierOf(c.odd)}`;
+    if (!byEventTier.has(tk)) {
+      const cnt = eventCount.get(c.eventId) || 0;
+      if (cnt < 5) {
+        byEventTier.set(tk, c);
+        eventCount.set(c.eventId, cnt + 1);
+      }
+    }
+  }
+  const pool = Array.from(byEventTier.values()).slice(0, 120);
+
+  interface BeamState {
+    legs: CompactPickRecommendation[];
+    usedEvents: Set<string>;
+    odds: number;
+    prob: number;
+  }
+
+  let beam: BeamState[] = [
+    { legs: [], usedEvents: new Set<string>(), odds: 1, prob: 1 },
+  ];
+  let bestInBand: BeamState | null = null;
+  let bestOverall: BeamState | null = null;
+
+  const isBetterInBand = (a: BeamState, b: BeamState) => {
+    // Prefer higher vig-removed slip probability; tie-break by closeness to targetOdds
+    if (Math.abs(a.prob - b.prob) > 0.0005) return a.prob > b.prob;
+    return Math.abs(a.odds - targetOdds) < Math.abs(b.odds - targetOdds);
+  };
+
+  const isCloserOverall = (a: BeamState, b: BeamState) => {
+    const errA = Math.abs(Math.log(a.odds / targetOdds));
+    const errB = Math.abs(Math.log(b.odds / targetOdds));
+    if (Math.abs(errA - errB) > 0.01) return errA < errB;
+    return a.prob > b.prob;
+  };
+
+  for (let depth = 0; depth < maxLegs; depth++) {
+    const nextMap = new Map<string, BeamState>();
+    for (const st of beam) {
+      if (st.odds >= lowBand) continue;
+      for (const c of pool) {
+        if (st.usedEvents.has(c.eventId)) continue;
+        const nextOdds = st.odds * c.odd;
+        if (nextOdds > targetOdds * 1.25) continue;
+
+        const nextProb = st.prob * c.estimatedProb;
+        const nextLegs = [...st.legs, c];
+        const nextUsed = new Set(st.usedEvents);
+        nextUsed.add(c.eventId);
+
+        const nextState: BeamState = {
+          legs: nextLegs,
+          usedEvents: nextUsed,
+          odds: nextOdds,
+          prob: nextProb,
+        };
+
+        if (nextOdds >= lowBand && nextOdds <= highBand) {
+          if (!bestInBand || isBetterInBand(nextState, bestInBand)) {
+            bestInBand = nextState;
+          }
+        }
+        if (!bestOverall || isCloserOverall(nextState, bestOverall)) {
+          bestOverall = nextState;
+        }
+
+        // Stratified log-odds bucketing preserves low/mid/high partial slips equally
+        if (nextOdds < lowBand) {
+          const bucket = `${Math.round(Math.log(nextOdds) * 35)}`;
+          const prev = nextMap.get(bucket);
+          if (!prev || nextState.prob > prev.prob) {
+            nextMap.set(bucket, nextState);
+          }
+        }
+      }
+    }
+
+    const candidatesNext = Array.from(nextMap.values());
+    if (!candidatesNext.length) break;
+    // Keep highest-probability states across all log-odds buckets
+    candidatesNext.sort((a, b) => b.prob - a.prob);
+    beam = candidatesNext.slice(0, 140);
+  }
+
+  return (bestInBand || bestOverall)?.legs || [];
 }
 
 /**
@@ -494,7 +753,12 @@ export async function runOnDemandAnalysis(
 
   const topPicks = rankUpcomingCandidates(
     eventsRes.upcoming,
-    { league: filterLeague, pick: filterPick },
+    {
+      league: filterLeague,
+      pick: filterPick,
+      ownerPatterns: ownerPats.patterns,
+      dedupeByEvent: true,
+    },
     3,
   );
 
@@ -592,10 +856,17 @@ export async function runOnDemandBookOrPaper(
 
   await refresh({ ownerId, region });
 
-  const eventsRes = await fetchVFootballEvents(region, false).catch(() => ({
-    live: [] as VFootballEvent[],
-    upcoming: [] as VFootballEvent[],
-  }));
+  const [ownerPats, eventsRes] = await Promise.all([
+    listOwnerPatterns(ownerId, 50).catch(() => ({
+      ok: false,
+      patterns: [] as PatternRecord[],
+      error: null,
+    })),
+    fetchVFootballEvents(region, false).catch(() => ({
+      live: [] as VFootballEvent[],
+      upcoming: [] as VFootballEvent[],
+    })),
+  ]);
 
   const failureReasons: string[] = [];
   if (eventsRes.upcoming.length === 0) {
@@ -629,8 +900,13 @@ export async function runOnDemandBookOrPaper(
 
   const ranked = rankUpcomingCandidates(
     eventsRes.upcoming,
-    { league: parsed.league, pick: parsed.pick },
-    20,
+    {
+      league: parsed.league,
+      pick: parsed.pick,
+      ownerPatterns: ownerPats.patterns,
+      dedupeByEvent: !targetOdds,
+    },
+    targetOdds ? 160 : 20,
   );
 
   if (ranked.length === 0) {
@@ -662,18 +938,13 @@ export async function runOnDemandBookOrPaper(
     };
   }
 
-  // Select legs to reach targetOdds (or top 2 legs by default when no targetOdds specified)
-  const chosen: CompactPickRecommendation[] = [];
-  let runningOdds = 1;
-  const maxLegs = targetOdds ? Math.min(10, ranked.length) : Math.min(2, ranked.length);
-  for (const cand of ranked) {
-    if (chosen.length >= maxLegs) break;
-    chosen.push(cand);
-    runningOdds *= cand.odd;
-    if (targetOdds && runningOdds >= targetOdds) break;
-  }
+  // Select legs to hit targetOdds tightly (e.g. 9.5-11.0 for "10 odds"), or top 2 legs when unspecified
+  const chosen: CompactPickRecommendation[] = targetOdds
+    ? selectLegsForTargetOdds(ranked, targetOdds, 8)
+    : ranked.slice(0, Math.min(2, ranked.length));
+  const runningOdds = chosen.reduce((acc, c) => acc * c.odd, 1);
 
-  if (targetOdds && runningOdds < targetOdds) {
+  if (targetOdds && runningOdds < targetOdds * 0.95) {
     failureReasons.push(
       `Only reached ${runningOdds.toFixed(2)} combined odds across ${chosen.length} open fixtures (requested ${targetOdds} odds).`,
     );
@@ -682,6 +953,24 @@ export async function runOnDemandBookOrPaper(
   let bookingCode: string | null = null;
   let shareUrl: string | null = null;
   let finalTotalOdds = Number(runningOdds.toFixed(2));
+  const provenPatternsUsed = chosen.filter((c) => c.patternState === "PROVEN").length;
+
+  const mapLegOutput = (c: CompactPickRecommendation) => ({
+    gameId: c.gameId,
+    league: c.league,
+    match: `${c.homeTeam} vs ${c.awayTeam}`,
+    kickoff: c.kickoff,
+    market: c.market,
+    pick: c.pick,
+    odd: c.odd,
+    impliedProbPct: c.impliedProbPct,
+    fairProbPct: c.fairProbPct,
+    marketMarginPct: c.marketMarginPct,
+    provenAdjustmentPct: c.provenAdjustmentPct,
+    estimatedHitPct: c.estimatedHitPct,
+    patternName: c.patternName,
+    patternState: c.patternState,
+  });
 
   if (!isPaper) {
     const bookRes = await bookVFootballSelections(
@@ -705,6 +994,12 @@ export async function runOnDemandBookOrPaper(
         (!bookRes.ok && bookRes.error) ||
         "SportyBet rejected the slip because one or more selections were suspended or closed before submission.";
       failureReasons.push(reason);
+      const failImpliedPct = Number(((1 / Math.max(1, finalTotalOdds)) * 100).toFixed(2));
+      const failEstRaw = chosen.reduce((acc, c) => acc * c.estimatedProb, 1);
+      const failSlipPct =
+        provenPatternsUsed === 0
+          ? Math.min(failImpliedPct, Number((failEstRaw * 100).toFixed(2)))
+          : Number((failEstRaw * 100).toFixed(2));
       return {
         ok: false,
         isPaper: false,
@@ -713,33 +1008,23 @@ export async function runOnDemandBookOrPaper(
         bookingCode: null,
         shareUrl: null,
         totalOdds: finalTotalOdds,
-        slipChancePct: Number(((1 / Math.max(1, finalTotalOdds)) * 100).toFixed(2)),
+        slipChancePct: failSlipPct,
         kickoffTimes: chosen.map((c) => c.kickoff),
         verdict: "no edge found (booking failed; see failureReasons)",
         honestyNote: HONESTY_DISCLAIMER,
         evidence: {
           targetOdds,
           legsSelected: chosen.length,
-          provenPatternsUsed: 0,
+          provenPatternsUsed,
           avgEstimatedHitPct: Number(
             (
               chosen.reduce((a, c) => a + c.estimatedHitPct, 0) /
               Math.max(1, chosen.length)
-            ).toFixed(1),
+            ).toFixed(2),
           ),
-          impliedSlipProbPct: Number(((1 / Math.max(1, finalTotalOdds)) * 100).toFixed(2)),
+          impliedSlipProbPct: failImpliedPct,
         },
-        legs: chosen.map((c) => ({
-          gameId: c.gameId,
-          league: c.league,
-          match: `${c.homeTeam} vs ${c.awayTeam}`,
-          kickoff: c.kickoff,
-          market: c.market,
-          pick: c.pick,
-          odd: c.odd,
-          patternName: c.patternName,
-          patternState: c.patternState,
-        })),
+        legs: chosen.map(mapLegOutput),
         failureReasons,
         error: reason,
       };
@@ -760,18 +1045,19 @@ export async function runOnDemandBookOrPaper(
     }
   }
 
-  // Compute honest slip chance (product of individual estimated hit probabilities)
-  const slipChanceRaw = chosen.reduce(
-    (acc, c) => acc * Math.max(0.05, Math.min(0.95, c.estimatedHitPct / 100)),
-    1,
-  );
-  const slipChancePct = Number((slipChanceRaw * 100).toFixed(2));
+  // Compute slipChancePct strictly from the margin-removed (and PROVEN-only adjusted) leg estimates
+  const slipChanceRaw = chosen.reduce((acc, c) => acc * c.estimatedProb, 1);
   const impliedSlipProbPct = Number(((1 / Math.max(1, finalTotalOdds)) * 100).toFixed(2));
+  const rawSlipChancePct = Number((slipChanceRaw * 100).toFixed(2));
+  const slipChancePct =
+    provenPatternsUsed === 0
+      ? Math.min(impliedSlipProbPct, rawSlipChancePct)
+      : rawSlipChancePct;
   const avgEstimatedHitPct = Number(
     (
       chosen.reduce((a, c) => a + c.estimatedHitPct, 0) /
       Math.max(1, chosen.length)
-    ).toFixed(1),
+    ).toFixed(2),
   );
   const kickoffTimes = Array.from(new Set(chosen.map((c) => c.kickoff)));
 
@@ -844,26 +1130,18 @@ export async function runOnDemandBookOrPaper(
     slipChancePct,
     kickoffTimes,
     verdict:
-      "no edge found yet (0 PROVEN patterns with 1,000+ unseen picks; logged under TESTING for tracking).",
+      provenPatternsUsed > 0
+        ? `${provenPatternsUsed} PROVEN pattern(s) applied (1,000+ unseen picks).`
+        : "no edge found yet (0 PROVEN patterns with 1,000+ unseen picks; slipChancePct derived strictly from vig-removed pre-match odds).",
     honestyNote: HONESTY_DISCLAIMER,
     evidence: {
       targetOdds,
       legsSelected: chosen.length,
-      provenPatternsUsed: 0,
+      provenPatternsUsed,
       avgEstimatedHitPct,
       impliedSlipProbPct,
     },
-    legs: chosen.map((c) => ({
-      gameId: c.gameId,
-      league: c.league,
-      match: `${c.homeTeam} vs ${c.awayTeam}`,
-      kickoff: c.kickoff,
-      market: c.market,
-      pick: c.pick,
-      odd: c.odd,
-      patternName: c.patternName,
-      patternState: c.patternState,
-    })),
+    legs: chosen.map(mapLegOutput),
     failureReasons,
   };
 }

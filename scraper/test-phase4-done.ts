@@ -48,12 +48,17 @@ const {
 const {
   _getRefreshExecutionCountForTest,
   _resetRefreshLockForTest,
+  estimateFairProbFromEvent,
   getOwnerBetsSummary,
   isStrictlyPreMatchOdds,
   parseTargetOddsRequest,
+  rankUpcomingCandidates,
   refresh,
+  runOnDemandAnalysis,
   runOnDemandBookOrPaper,
+  selectLegsForTargetOdds,
 } = await import("../lib/on-demand-engine");
+const { runStatisticalAudit } = await import("../lib/supabase-analytics");
 const { supabaseRest } = await import("../lib/supabase-server");
 
 async function main() {
@@ -148,28 +153,114 @@ async function main() {
   );
 
   // ------------------------------------------------------------------
-  // TEST 4: BOOKING FAILURE EXPLANATION + "book 10 odds" PARSING & LIVE BOOK
+  // TEST 4: NO PROVEN PATTERN -> SLIP CHANCE NEVER EXCEEDS ODDS-IMPLIED CHANCE
+  //         AND analyse_matches USES THE EXACT SAME VIG-REMOVED ESTIMATES
+  // ------------------------------------------------------------------
+  const testOwnerId = "00000000-0000-4000-8000-000000000001";
+  const analysisRes = await runOnDemandAnalysis(testOwnerId, "", "ng");
+  assert.ok(analysisRes.topPicks.length >= 1, "analyse_matches must return open picks");
+  for (const p of analysisRes.topPicks) {
+    assert.equal(p.provenAdjustmentPct, 0, "With no PROVEN pattern, provenAdjustmentPct must be 0");
+    assert.equal(p.estimatedHitPct, p.fairProbPct, "estimatedHitPct must equal vig-removed fairProbPct");
+    assert.ok(
+      p.estimatedHitPct <= p.impliedProbPct,
+      `analyse_matches leg ${p.pick} @ ${p.odd}: estimatedHitPct (${p.estimatedHitPct}%) exceeded odds-implied (${p.impliedProbPct}%)`,
+    );
+  }
+
+  // Unit check: synthetic 3-leg slip with no PROVEN pattern must have slipChancePct < odds-implied
+  const syntheticEvents = [1, 2, 3, 4, 5].map((idx) => ({
+    eventId: `sr:match:synth_${idx}`,
+    gameId: `9000${idx}`,
+    league: "England - Virtual",
+    homeTeam: `HOM${idx}`,
+    awayTeam: `AWY${idx}`,
+    matchDate: "2026-12-31",
+    matchTime: "12:00",
+    dayDateTime: "2026-12-31 12:00",
+    status: "UPCOMING" as const,
+    matchStatus: "Not started",
+    score: "",
+    playedSeconds: "",
+    tournamentId: "sr:tournament:synth",
+    estimateStartTime: Date.now() + 600_000,
+    position: idx,
+    roundSize: 10,
+    markets: [
+      {
+        id: "1",
+        specifier: "",
+        outcomes: [
+          { id: "1", desc: "Home", odds: 2.15, isActive: 1 },
+          { id: "2", desc: "Draw", odds: 3.4, isActive: 1 },
+          { id: "3", desc: "Away", odds: 3.3, isActive: 1 },
+        ],
+      },
+      {
+        id: "18",
+        specifier: "total=2.5",
+        outcomes: [
+          { id: "12", desc: "Over 2.5", odds: 1.85, isActive: 1 },
+          { id: "13", desc: "Under 2.5", odds: 1.95, isActive: 1 },
+        ],
+      },
+    ],
+  }));
+  const synthEst = estimateFairProbFromEvent(syntheticEvents[0], "1");
+  assert.ok(synthEst && synthEst.fairProb < synthEst.impliedProb, "Vig-removed fairProb must be strictly < 1/odd");
+  const synthPool = rankUpcomingCandidates(syntheticEvents, { dedupeByEvent: false }, 50);
+  const synthSelected10 = selectLegsForTargetOdds(synthPool, 10, 8);
+  const synthTotalOdds = Number(synthSelected10.reduce((a, c) => a * c.odd, 1).toFixed(2));
+  const synthImpliedPct = Number(((1 / synthTotalOdds) * 100).toFixed(2));
+  const synthSlipChancePct = Number(
+    (synthSelected10.reduce((a, c) => a * c.estimatedProb, 1) * 100).toFixed(2),
+  );
+  assert.ok(
+    synthTotalOdds >= 9.5 && synthTotalOdds <= 11.0,
+    `Synthetic "10 odds" must land in 9.5-11.0, got ${synthTotalOdds}`,
+  );
+  assert.ok(
+    synthSlipChancePct <= synthImpliedPct,
+    `With no PROVEN pattern, slipChancePct (${synthSlipChancePct}%) must NEVER exceed odds-implied (${synthImpliedPct}%)`,
+  );
+
+  // ------------------------------------------------------------------
+  // TEST 5: BOOKING FAILURE EXPLANATION + "book 10 odds" LANDS NEAR 10 (9.5-11.0)
   // ------------------------------------------------------------------
   const parsed10 = parseTargetOddsRequest("book 10 odds");
   assert.equal(parsed10.targetOdds, 10);
 
-  const failedBooking = await runOnDemandBookOrPaper("00000000-0000-4000-8000-000000000001", {
+  const failedBooking = await runOnDemandBookOrPaper(testOwnerId, {
     spec: "england under 1.5 9999 odds",
     isPaper: false,
     region: "ng",
   });
-  // Even if it books or fails, failureReasons must clearly explain any shortfall/failure
   assert.ok(
     failedBooking.failureReasons.length > 0 || failedBooking.ok,
     "Booking must either succeed or include explicit failureReasons",
   );
 
-  const liveBook10 = await runOnDemandBookOrPaper("00000000-0000-4000-8000-000000000001", {
+  const liveBook10 = await runOnDemandBookOrPaper(testOwnerId, {
     spec: "book 10 odds",
     isPaper: false,
     source: "api",
     region: "ng",
   });
+  assert.equal(liveBook10.ok, true, `Live book 10 odds failed: ${liveBook10.error}`);
+  assert.equal(liveBook10.evidence.provenPatternsUsed, 0);
+  assert.ok(
+    liveBook10.totalOdds >= 9.5 && liveBook10.totalOdds <= 11.5,
+    `Live "book 10 odds" should land near 10 (9.5-11.5), got ${liveBook10.totalOdds}`,
+  );
+  assert.ok(
+    liveBook10.slipChancePct <= liveBook10.evidence.impliedSlipProbPct,
+    `Live slipChancePct (${liveBook10.slipChancePct}%) must NEVER exceed impliedSlipProbPct (${liveBook10.evidence.impliedSlipProbPct}%) when no PROVEN pattern is used`,
+  );
+  for (const leg of liveBook10.legs) {
+    assert.equal(leg.provenAdjustmentPct, 0);
+    assert.equal(leg.estimatedHitPct, leg.fairProbPct);
+    assert.ok(leg.estimatedHitPct <= leg.impliedProbPct);
+  }
 
   // Clean up test booking row from Supabase user_bookings
   if (liveBook10.bookingId) {
@@ -179,24 +270,69 @@ async function main() {
     });
   }
 
+  // ------------------------------------------------------------------
+  // TEST 6: WINDOW TEST REPORTS REAL DATE SPAN
+  // ------------------------------------------------------------------
+  const winAudit = await runStatisticalAudit({ test: "window", sampleLimit: 15_000 });
+  const wt = winAudit.windowTest as Record<string, unknown>;
+  assert.equal(winAudit.ok, true);
+  assert.ok(typeof wt?.dbDateSpan === "string" && wt.dbDateSpan.includes(" to "), "windowTest.dbDateSpan required");
+  assert.ok(typeof wt?.sampleDateSpan === "string" && wt.sampleDateSpan.includes(" to "), "windowTest.sampleDateSpan required");
+  assert.ok(typeof wt?.evaluatedTestDateSpan === "string", "windowTest.evaluatedTestDateSpan required");
+
   console.log(
     JSON.stringify(
       {
         ok: true,
         tests: {
-          userIsolation: "PASS (User A & B distinct owner_ids, zero cross-visibility, revoked key rejected)",
+          twoApiKeyIsolation: "PASS (User A & B distinct owner_ids, User A paper slip invisible to User B, revoked key rejected)",
           oddsTimingGuard: "PASS (PREMATCH accepted, kickoff/in-play rejected as INPLAY_EXCLUDED)",
           refreshConcurrencyLock: `PASS (5 parallel calls -> ${workCalls} execution, 4 sharedLockHits)`,
-          paperTracking: "PASS (logged & isolated without booking code)",
+          noProvenSlipChanceBound: {
+            status: "PASS",
+            synthetic10Odds: {
+              totalOdds: synthTotalOdds,
+              oddsImpliedPct: synthImpliedPct,
+              slipChancePct: synthSlipChancePct,
+            },
+          },
+          analyseMatchesSample: analysisRes.topPicks.slice(0, 2).map((p) => ({
+            match: `${p.homeTeam} vs ${p.awayTeam}`,
+            pick: p.pick,
+            odd: p.odd,
+            impliedProbPct: p.impliedProbPct,
+            fairProbPct: p.fairProbPct,
+            marketMarginPct: p.marketMarginPct,
+            provenAdjustmentPct: p.provenAdjustmentPct,
+            estimatedHitPct: p.estimatedHitPct,
+          })),
           book10OddsLive: {
             ok: liveBook10.ok,
             bookingCode: liveBook10.bookingCode,
             totalOdds: liveBook10.totalOdds,
+            oddsImpliedSlipChancePct: liveBook10.evidence.impliedSlipProbPct,
             slipChancePct: liveBook10.slipChancePct,
+            provenPatternsUsed: liveBook10.evidence.provenPatternsUsed,
             legsCount: liveBook10.legs.length,
-            kickoffTimes: liveBook10.kickoffTimes.slice(0, 3),
+            legs: liveBook10.legs.map((l) => ({
+              match: l.match,
+              pick: l.pick,
+              odd: l.odd,
+              impliedProbPct: l.impliedProbPct,
+              fairProbPct: l.fairProbPct,
+              marketMarginPct: l.marketMarginPct,
+              estimatedHitPct: l.estimatedHitPct,
+            })),
+            kickoffTimes: liveBook10.kickoffTimes.slice(0, 4),
             verdict: liveBook10.verdict,
-            failureReasons: liveBook10.failureReasons,
+          },
+          windowTestDateSpan: {
+            dbDateSpan: wt.dbDateSpan,
+            sampleDateSpan: wt.sampleDateSpan,
+            sampleDistinctDays: wt.sampleDistinctDays,
+            evaluatedTestDateSpan: wt.evaluatedTestDateSpan,
+            effectiveMaxLookbackDays: wt.effectiveMaxLookbackDays,
+            windows: wt.windows,
           },
         },
       },

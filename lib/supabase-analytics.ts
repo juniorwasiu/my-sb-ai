@@ -265,11 +265,21 @@ export async function runStatisticalAudit(params?: {
     filters.push(`league=eq.${encodeURIComponent(params.league)}`);
   }
 
-  const totalDbRes = await supabaseRest("vf_matches", {
-    method: "HEAD",
-    query: `select=fixture_key&limit=1&${filters.join("&")}`,
-    prefer: "count=exact",
-  });
+  const [totalDbRes, minDateRes, maxDateRes] = await Promise.all([
+    supabaseRest("vf_matches", {
+      method: "HEAD",
+      query: `select=fixture_key&limit=1&${filters.join("&")}`,
+      prefer: "count=exact",
+    }),
+    supabaseRest<Array<{ match_date: string }>>("vf_matches", {
+      query: `select=match_date&${filters.join("&")}&order=match_date.asc&limit=1`,
+    }),
+    supabaseRest<Array<{ match_date: string }>>("vf_matches", {
+      query: `select=match_date&${filters.join("&")}&order=match_date.desc&limit=1`,
+    }),
+  ]);
+  const dbOldestDate = minDateRes.ok && minDateRes.data?.[0]?.match_date ? minDateRes.data[0].match_date : null;
+  const dbNewestDate = maxDateRes.ok && maxDateRes.data?.[0]?.match_date ? maxDateRes.data[0].match_date : null;
 
   const descRows = await fetchPaginatedRows<VfMatchRow>(
     "vf_matches",
@@ -288,7 +298,9 @@ export async function runStatisticalAudit(params?: {
     ok: true,
     source: "supabase:vf_matches + vf_prematch_odds",
     totalMatchesInDb: totalDbRes.count ?? matches.length,
+    dbDateSpan: dbOldestDate && dbNewestDate ? `${dbOldestDate} to ${dbNewestDate}` : `${matches[0].match_date} to ${matches[matches.length - 1].match_date}`,
     sampleAnalyzed: matches.length,
+    sampleDateSpan: `${matches[0].match_date} to ${matches[matches.length - 1].match_date}`,
     dateSpan: `${matches[0].match_date} to ${matches[matches.length - 1].match_date}`,
   };
 
@@ -462,15 +474,45 @@ export async function runStatisticalAudit(params?: {
       }
     }
 
+    const evaluatedDates = dates.slice(testStart);
+    const sampleFirstDate = dates[0] || "";
+    const sampleLastDate = dates[dates.length - 1] || "";
+    const evalFirstDate = evaluatedDates[0] || "";
+    const evalLastDate = evaluatedDates[evaluatedDates.length - 1] || "";
+    const effectiveMaxLookbackDays =
+      sampleFirstDate && evalFirstDate
+        ? Math.max(
+            0,
+            Math.round(
+              (Date.parse(`${evalFirstDate}T00:00:00Z`) -
+                Date.parse(`${sampleFirstDate}T00:00:00Z`)) /
+                86400000,
+            ),
+          )
+        : 0;
+
     result.windowTest = {
-      testDays: Math.max(0, dates.length - testStart),
+      dbDateSpan:
+        dbOldestDate && dbNewestDate
+          ? `${dbOldestDate} to ${dbNewestDate}`
+          : `${sampleFirstDate} to ${sampleLastDate}`,
+      sampleDateSpan: `${sampleFirstDate} to ${sampleLastDate}`,
+      sampleDistinctDays: dates.length,
+      evaluatedTestDateSpan:
+        evalFirstDate && evalLastDate
+          ? `${evalFirstDate} to ${evalLastDate}`
+          : "none (need at least 8 distinct days in sample)",
+      effectiveMaxLookbackDays,
+      testDays: evaluatedDates.length,
       testMatches: baseN,
       constantBaseline: {
         brierHome: baseN ? Number((baseBH / baseN).toFixed(5)) : null,
         brierOver25: baseN ? Number((baseBO / baseN).toFixed(5)) : null,
       },
       windows: windows.map((w) => ({
-        windowDays: w,
+        requestedWindowDays: w,
+        actualAvailableLookbackDays: Math.min(w, effectiveMaxLookbackDays),
+        truncatedBySample: effectiveMaxLookbackDays < w,
         n: winAgg[w].n,
         brierHome: winAgg[w].n ? Number((winAgg[w].bh / winAgg[w].n).toFixed(5)) : null,
         brierOver25: winAgg[w].n ? Number((winAgg[w].bo / winAgg[w].n).toFixed(5)) : null,
