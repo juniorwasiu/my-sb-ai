@@ -9,6 +9,12 @@ export interface MatchOdds {
   goals_line?: number;
   over?: number;
   under?: number;
+  over_1_5?: number;
+  under_1_5?: number;
+  home_over_1_5?: number;
+  home_under_1_5?: number;
+  away_over_1_5?: number;
+  away_under_1_5?: number;
   dc_1x?: number;
   dc_12?: number;
   dc_x2?: number;

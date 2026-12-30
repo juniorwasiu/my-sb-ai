@@ -222,6 +222,45 @@ function extractOdds(markets) {
     if (!Number.isNaN(un)) odds.under = un;
   }
 
+  // Over/Under 1.5 (marketId 18, specifier total=1.5)
+  const mOU15 = markets.find(
+    (m) => String(m.id) === '18' && String(m.specifier || '').toLowerCase() === 'total=1.5',
+  );
+  if (mOU15 && Array.isArray(mOU15.outcomes) && mOU15.outcomes.length >= 2) {
+    const over15 = mOU15.outcomes.find((o) => /over/i.test(String(o.desc || ''))) || mOU15.outcomes[0];
+    const under15 = mOU15.outcomes.find((o) => /under/i.test(String(o.desc || ''))) || mOU15.outcomes[1];
+    const ov15 = parseFloat(over15?.odds);
+    const un15 = parseFloat(under15?.odds);
+    if (!Number.isNaN(ov15)) odds.over_1_5 = ov15;
+    if (!Number.isNaN(un15)) odds.under_1_5 = un15;
+  }
+
+  // Home Team Over/Under 1.5 (marketId 19, specifier total=1.5)
+  const mHome15 = markets.find(
+    (m) => String(m.id) === '19' && String(m.specifier || '').toLowerCase() === 'total=1.5',
+  );
+  if (mHome15 && Array.isArray(mHome15.outcomes) && mHome15.outcomes.length >= 2) {
+    const ho = mHome15.outcomes.find((o) => /over/i.test(String(o.desc || ''))) || mHome15.outcomes[0];
+    const hu = mHome15.outcomes.find((o) => /under/i.test(String(o.desc || ''))) || mHome15.outcomes[1];
+    const hov = parseFloat(ho?.odds);
+    const hun = parseFloat(hu?.odds);
+    if (!Number.isNaN(hov)) odds.home_over_1_5 = hov;
+    if (!Number.isNaN(hun)) odds.home_under_1_5 = hun;
+  }
+
+  // Away Team Over/Under 1.5 (marketId 20, specifier total=1.5)
+  const mAway15 = markets.find(
+    (m) => String(m.id) === '20' && String(m.specifier || '').toLowerCase() === 'total=1.5',
+  );
+  if (mAway15 && Array.isArray(mAway15.outcomes) && mAway15.outcomes.length >= 2) {
+    const ao = mAway15.outcomes.find((o) => /over/i.test(String(o.desc || ''))) || mAway15.outcomes[0];
+    const au = mAway15.outcomes.find((o) => /under/i.test(String(o.desc || ''))) || mAway15.outcomes[1];
+    const aov = parseFloat(ao?.odds);
+    const aun = parseFloat(au?.odds);
+    if (!Number.isNaN(aov)) odds.away_over_1_5 = aov;
+    if (!Number.isNaN(aun)) odds.away_under_1_5 = aun;
+  }
+
   // Double Chance (marketId 10): 1X (Home or Draw), 12 (Home or Away), X2 (Draw or Away)
   const mDC = markets.find((m) => String(m.id) === '10' || String(m.name || '').toLowerCase() === 'double chance');
   if (mDC && Array.isArray(mDC.outcomes) && mDC.outcomes.length >= 2) {
@@ -423,10 +462,10 @@ async function pollLiveAndUpcoming() {
     console.warn('[LivePoll] liveOrPrematchEvents warning:', err.message);
   }
 
-  // 2. Upcoming matches & pre-match 1X2 (1), O/U (18), DC (10), GG/NG (29) odds (pcUpcomingEvents)
+  // 2. Upcoming matches & pre-match 1X2 (1), O/U 1.5/2.5 (18), DC (10), Home/Away 1.5 (19,20), GG/NG (29) odds
   try {
     for (let pageNum = 1; pageNum <= 4; pageNum++) {
-      const upUrl = `https://www.sportybet.com/api/ng/factsCenter/pcUpcomingEvents?sportId=sr%3Asport%3A202120001&marketId=1%2C18%2C10%2C29&pageSize=100&pageNum=${pageNum}&_t=${Date.now()}`;
+      const upUrl = `https://www.sportybet.com/api/ng/factsCenter/pcUpcomingEvents?sportId=sr%3Asport%3A202120001&marketId=1%2C18%2C10%2C19%2C20%2C29&pageSize=100&pageNum=${pageNum}&_t=${Date.now()}`;
       const res = await fetch(upUrl, {
         headers: SPORTYBET_HEADERS,
         signal: AbortSignal.timeout(10000),

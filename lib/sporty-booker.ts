@@ -686,10 +686,10 @@ async function fetchVFootballEventsUncached(
   const upcomingMap = new Map<string, VFootballEvent>();
 
   const fetchBatch = async (pages: number[]) => {
-    const liveUrl = `https://www.sportybet.com/api/${region}/factsCenter/liveOrPrematchEvents?sportId=${encodeURIComponent(VFOOTBALL_SPORT_ID)}&marketId=1,18,10,29&_t=${Date.now()}`;
+    const liveUrl = `https://www.sportybet.com/api/${region}/factsCenter/liveOrPrematchEvents?sportId=${encodeURIComponent(VFOOTBALL_SPORT_ID)}&marketId=1,18,10,19,20,29&_t=${Date.now()}`;
     const upcomingUrls = pages.map(
       (pageNum) =>
-        `https://www.sportybet.com/api/${region}/factsCenter/pcUpcomingEvents?sportId=${encodeURIComponent(VFOOTBALL_SPORT_ID)}&marketId=1,18,10,29&pageSize=100&pageNum=${pageNum}&_t=${Date.now()}`,
+        `https://www.sportybet.com/api/${region}/factsCenter/pcUpcomingEvents?sportId=${encodeURIComponent(VFOOTBALL_SPORT_ID)}&marketId=1,18,10,19,20,29&pageSize=100&pageNum=${pageNum}&_t=${Date.now()}`,
     );
 
     const [liveRes, ...upResponses] = await Promise.allSettled([

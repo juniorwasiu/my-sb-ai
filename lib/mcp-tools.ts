@@ -23,6 +23,11 @@ import {
 import { saveOwnerIdea } from "./pattern-engine";
 import { PROJECT_LINKS } from "./project-links";
 import {
+  getLivePreMatchOdds,
+  querySupabaseHistory,
+  runStatisticalAudit,
+} from "./supabase-analytics";
+import {
   backtestCustomRule,
   computeTeamOrLeagueStats,
   parseScoreGoals,
@@ -1675,6 +1680,159 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         throw new Error("rawText is required.");
       }
       return saveOwnerIdea(ownerId, rawText);
+    },
+  },
+  {
+    name: "analyse_matches",
+    description:
+      "On-demand locked refresh + code-only ranking of open pre-match vFootball matches. Returns top 3 patterns and top 3 picks (never raw rows) with honest 'no edge found' verdict when 0 patterns meet the PROVEN 1,000+ unseen picks bar.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description:
+            "Optional plain-English focus (e.g. 'england over 1.5', 'spain 12', 'strong home').",
+        },
+        region: {
+          type: "string",
+          enum: ["ng", "gh", "ke", "tz", "ug", "zm"],
+          description: "SportyBet region (default 'ng').",
+        },
+      },
+      additionalProperties: false,
+    },
+    execute: async (args, context) => {
+      const ownerId = context?.ownerId || DEFAULT_LOCAL_OWNER_ID;
+      const query = asString(args.query) || "";
+      const region = (asString(args.region) || "ng") as
+        | "ng"
+        | "gh"
+        | "ke"
+        | "tz"
+        | "ug"
+        | "zm";
+      return runOnDemandAnalysis(ownerId, query, region);
+    },
+  },
+  {
+    name: "query_supabase_history",
+    description:
+      "Query historical SportyBet vFootball results beyond 7 days (30d, 90d, 365d, all-time, or custom date range) directly from Supabase public.vf_matches (188,000+ rows). Returns compact code-computed summaries with 95% Wilson CIs for 1X2, DC, O/U 1.5, Home/Away 1.5, O/U 2.5, BTTS, and 0-0.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        days: {
+          type: "number",
+          description:
+            "Lookback days anchored to latest stored match date (e.g. 30, 90, 365). Omit for all-time sample.",
+        },
+        startDate: {
+          type: "string",
+          description: "Optional start date YYYY-MM-DD.",
+        },
+        endDate: {
+          type: "string",
+          description: "Optional end date YYYY-MM-DD.",
+        },
+        league: {
+          type: "string",
+          description:
+            "Optional league filter ('England - Virtual', 'Spain - Virtual', 'Italy - Virtual', 'Germany - Virtual', 'France - Virtual', or 'ALL').",
+        },
+        team: {
+          type: "string",
+          description: "Optional 3-letter team code (e.g. 'ARS', 'MCI', 'RMA').",
+        },
+        maxRows: {
+          type: "number",
+          description: "Max rows to aggregate (default 12000, max 25000).",
+        },
+      },
+      additionalProperties: false,
+    },
+    execute: async (args) => {
+      return querySupabaseHistory({
+        days: typeof args.days === "number" ? args.days : undefined,
+        startDate: asString(args.startDate) || undefined,
+        endDate: asString(args.endDate) || undefined,
+        league: asString(args.league) || undefined,
+        team: asString(args.team) || undefined,
+        maxRows: typeof args.maxRows === "number" ? args.maxRows : undefined,
+      });
+    },
+  },
+  {
+    name: "get_prematch_odds",
+    description:
+      "Get live strictly pre-match odds (captured_at < kickoff_at) across ALL markets including O/U 1.5 (odd_over_1_5, odd_under_1_5), Home Team 1.5 (odd_home_over_1_5), Away Team 1.5 (odd_away_over_1_5), O/U 2.5, 1X2, Double Chance (1X/12/X2), and GG/NG, plus verified pre-match snapshot count in Supabase.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        league: {
+          type: "string",
+          description: "Optional league filter or 'ALL'.",
+        },
+        limit: {
+          type: "number",
+          description: "Max upcoming matches to return (default 10, max 30).",
+        },
+        region: {
+          type: "string",
+          enum: ["ng", "gh", "ke", "tz", "ug", "zm"],
+          description: "SportyBet region (default 'ng').",
+        },
+      },
+      additionalProperties: false,
+    },
+    execute: async (args) => {
+      return getLivePreMatchOdds({
+        league: asString(args.league) || undefined,
+        limit: typeof args.limit === "number" ? args.limit : 10,
+        region: (asString(args.region) || "ng") as
+          | "ng"
+          | "gh"
+          | "ke"
+          | "tz"
+          | "ug"
+          | "zm",
+      });
+    },
+  },
+  {
+    name: "run_statistical_audit",
+    description:
+      "Run Phase 2 statistical tests (randomness: 0-0 runs, lag-1 streaks, slot 1-10, time of day, strong vs weak; window test: 1d vs 7d vs 30d vs 365d walk-forward Brier score; fairness test: implied probability vs actual win rate + flat ROI separated by PREMATCH vs UNTIMED_LEGACY) directly over Supabase.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        test: {
+          type: "string",
+          enum: ["all", "randomness", "window", "fairness"],
+          description: "Which test to run (default 'all').",
+        },
+        league: {
+          type: "string",
+          description: "Optional league filter or 'ALL'.",
+        },
+        sampleLimit: {
+          type: "number",
+          description: "Max completed matches to analyze (default 15000, max 30000).",
+        },
+      },
+      additionalProperties: false,
+    },
+    execute: async (args) => {
+      return runStatisticalAudit({
+        test: (asString(args.test) || "all") as
+          | "all"
+          | "randomness"
+          | "window"
+          | "fairness",
+        league: asString(args.league) || undefined,
+        sampleLimit:
+          typeof args.sampleLimit === "number" ? args.sampleLimit : 15_000,
+      });
     },
   },
 ];
