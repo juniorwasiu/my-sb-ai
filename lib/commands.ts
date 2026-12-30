@@ -378,6 +378,49 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
       "The user invoked /open. Call the frontend tool open_link_in_new_tab with the requested target page or URL, and also provide a clickable markdown link in your reply.",
   },
   {
+    command: "/analyse",
+    aliases: ["/analyze-now"],
+    category: "Position Tracking",
+    shortDesc: "On-demand refresh + top 3 patterns & top 3 open picks (0 AI tokens, honest edge check)",
+    meaning:
+      "Calls refresh(), ranks open pre-match fixtures using code-only Phase 2 survivors, and returns a short summary (top 3 patterns + top 3 picks) with an honest verdict (saying 'no edge found' when 0 patterns meet the 1,000+ unseen picks PROVEN bar).",
+    syntax: "/analyse [optional league or market filter]",
+    examples: [
+      "/analyse",
+      "/analyse england over 1.5",
+      "/analyse spain 12",
+    ],
+    aiDirective:
+      "Executed directly on the server with 0 AI tokens via runOnDemandAnalysis.",
+  },
+  {
+    command: "/mybets",
+    aliases: ["/bets"],
+    category: "Live & Results",
+    shortDesc: "Show your private real booking codes & paper slips (wins and losses shown clearly)",
+    meaning:
+      "Calls refresh() and displays only your private real SportyBet booking codes and paper slips scoped to your server-resolved owner_id, showing losses as clearly as wins.",
+    syntax: "/mybets",
+    examples: ["/mybets"],
+    aiDirective:
+      "Executed directly on the server with 0 AI tokens via getOwnerBetsSummary.",
+  },
+  {
+    command: "/paper",
+    aliases: ["/paper-bet"],
+    category: "Live & Results",
+    shortDesc: "Track a paper slip without a SportyBet booking code (with analysis, slip chance & kickoffs)",
+    meaning:
+      "Runs refresh() and analysis on open pre-match fixtures, logs a paper slip under your private owner_id without generating a real booking code, and settles it automatically as matches finish.",
+    syntax: "/paper [target odds or market, e.g. 10 odds | england over 1.5]",
+    examples: [
+      "/paper 10 odds",
+      "/paper england 1.5 3 odds",
+    ],
+    aiDirective:
+      "Executed directly on the server with 0 AI tokens via runOnDemandBookOrPaper(isPaper: true).",
+  },
+  {
     command: "/help",
     aliases: ["/commands"],
     category: "Team & Utility",

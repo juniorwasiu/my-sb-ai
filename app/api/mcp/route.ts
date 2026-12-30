@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { verifyMcpToken } from "@/lib/mcp-keys";
+import { resolveOwnerFromRequest } from "@/lib/mcp-keys";
 import {
   JSON_RPC_ERRORS,
   getMcpServerMetadata,
@@ -25,65 +25,57 @@ function withCors(headers: Record<string, string> = {}): Record<string, string> 
   return { ...CORS_HEADERS, ...headers };
 }
 
-function extractRequestToken(req: Request): string {
-  const authHeader = req.headers.get("authorization")?.trim();
-  if (authHeader) {
-    const match = /^Bearer\s+(.+)$/i.exec(authHeader);
-    if (match?.[1]) {
-      return match[1].trim();
-    }
-  }
-  const mcpHeader = req.headers.get("x-mcp-token")?.trim();
-  if (mcpHeader) {
-    return mcpHeader;
-  }
-  return "";
-}
-
-function authorizeMcpRequest(req: Request): Response | null {
-  const providedToken = extractRequestToken(req);
-  const check = verifyMcpToken(providedToken);
+async function authorizeMcpRequest(
+  req: Request,
+): Promise<{ errorResponse: Response | null; ownerId: string | undefined }> {
+  const check = await resolveOwnerFromRequest(req);
 
   if (check.authorized) {
-    return null;
+    return { errorResponse: null, ownerId: check.owner?.ownerId };
   }
 
   if (check.reason === "unconfigured_prod") {
-    return Response.json(
+    return {
+      ownerId: undefined,
+      errorResponse: Response.json(
+        {
+          jsonrpc: "2.0",
+          id: null,
+          error: {
+            code: -32000,
+            message:
+              "MCP server authentication is not configured. Generate a key on /mcp or set MCP_API_TOKEN in your environment.",
+          },
+        },
+        {
+          status: 503,
+          headers: withCors({ "Cache-Control": "no-store" }),
+        },
+      ),
+    };
+  }
+
+  return {
+    ownerId: undefined,
+    errorResponse: Response.json(
       {
         jsonrpc: "2.0",
         id: null,
         error: {
-          code: -32000,
+          code: -32001,
           message:
-            "MCP server authentication is not configured. Generate a key on /mcp or set MCP_API_TOKEN in your environment.",
+            "Unauthorized: provide a valid key via Authorization: Bearer <token> or x-mcp-token header.",
         },
       },
       {
-        status: 503,
-        headers: withCors({ "Cache-Control": "no-store" }),
+        status: 401,
+        headers: withCors({
+          "WWW-Authenticate": 'Bearer realm="my-sb-ai-mcp"',
+          "Cache-Control": "no-store",
+        }),
       },
-    );
-  }
-
-  return Response.json(
-    {
-      jsonrpc: "2.0",
-      id: null,
-      error: {
-        code: -32001,
-        message:
-          "Unauthorized: provide a valid key via Authorization: Bearer <token> or x-mcp-token header.",
-      },
-    },
-    {
-      status: 401,
-      headers: withCors({
-        "WWW-Authenticate": 'Bearer realm="my-sb-ai-mcp"',
-        "Cache-Control": "no-store",
-      }),
-    },
-  );
+    ),
+  };
 }
 
 function enforceRateLimit(req: Request): Response | null {
@@ -114,8 +106,8 @@ export async function OPTIONS(): Promise<Response> {
 }
 
 export async function GET(req: Request): Promise<Response> {
-  const authError = authorizeMcpRequest(req);
-  if (authError) return authError;
+  const { errorResponse } = await authorizeMcpRequest(req);
+  if (errorResponse) return errorResponse;
 
   const rateLimitError = enforceRateLimit(req);
   if (rateLimitError) return rateLimitError;
@@ -157,8 +149,8 @@ export async function GET(req: Request): Promise<Response> {
 }
 
 export async function POST(req: Request): Promise<Response> {
-  const authError = authorizeMcpRequest(req);
-  if (authError) return authError;
+  const { errorResponse, ownerId } = await authorizeMcpRequest(req);
+  if (errorResponse) return errorResponse;
 
   const rateLimitError = enforceRateLimit(req);
   if (rateLimitError) return rateLimitError;
@@ -187,7 +179,7 @@ export async function POST(req: Request): Promise<Response> {
     req.headers.get("mcp-session-id")?.trim() || randomUUID();
 
   try {
-    const result = await handleMcpJsonRpc(body);
+    const result = await handleMcpJsonRpc(body, { ownerId });
 
     if (result === null) {
       return new Response(null, {
@@ -229,8 +221,8 @@ export async function POST(req: Request): Promise<Response> {
 }
 
 export async function DELETE(req: Request): Promise<Response> {
-  const authError = authorizeMcpRequest(req);
-  if (authError) return authError;
+  const { errorResponse } = await authorizeMcpRequest(req);
+  if (errorResponse) return errorResponse;
 
   const rateLimitError = enforceRateLimit(req);
   if (rateLimitError) return rateLimitError;

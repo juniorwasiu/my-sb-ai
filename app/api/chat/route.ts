@@ -59,6 +59,15 @@ import {
   getTrackedBookings,
   settleTrackedBookings,
 } from "@/lib/booking-tracker";
+import { resolveOwnerFromRequest } from "@/lib/mcp-keys";
+import {
+  getOwnerBetsSummary,
+  runOnDemandAnalysis,
+  runOnDemandBookOrPaper,
+  type OnDemandAnalysisResult,
+  type OnDemandBookOrPaperResult,
+  type OwnerBetsSummaryResult,
+} from "@/lib/on-demand-engine";
 import {
   bookVFootballSelections,
   verifyBookingCode,
@@ -83,6 +92,7 @@ const SYSTEM_BASE_INSTRUCTION = [
   "BOOKING TRACKER: All Real SportyBet Booking Codes (chat, Lab, live, match, and API) are automatically saved and tracked via get_tracked_bookings. A booking code only counts as WON if 100% of its legs win (any single lost leg makes the code LOST), while individual match/leg wins are also tracked and reported.",
   "EMAIL: On /email requests, call send_email with clean markdown (headings, lists, tables, fenced code blocks, clickable https:// links) and always pass bookingCode when emailing a booking code.",
   "PATTERN LAB: On /recall or strategy queries, use injected lab context or recall_lab_winners, prioritizing positive Expected Value (evPct > 0) when live odds are available.",
+  "HONESTY RULES: Never call any pick safe or guaranteed. Show losses as clearly as wins. Explicitly say 'no edge found' when 0 patterns meet the PROVEN bar (profitable on 1,000+ unseen picks by more than chance). Never send raw match rows; keep summaries short (top 3 patterns and top 3 picks; details on request).",
   "STYLE: Be natural, direct, and concise. Never use em-dashes; use commas, periods, colons, or parentheses.",
   buildProjectLinksPromptSection(),
 ].join(" ");
@@ -1229,6 +1239,122 @@ export async function POST(req: Request) {
   const slashRemainder = firstToken
     ? trimmedLatest.slice(firstToken.length).trim()
     : "";
+
+  // Server-resolved owner_id (never trusted from AI or request body)
+  const ownerAuth = await resolveOwnerFromRequest(req).catch(() => ({
+    authorized: false,
+    owner: null,
+  }));
+  const serverOwnerId =
+    ownerAuth.owner?.ownerId || "00000000-0000-4000-8000-000000000001";
+
+  const formatOnDemandAnalysisText = (res: OnDemandAnalysisResult): string => {
+    const lines: string[] = [
+      `**On-Demand Analysis** (refreshed ${res.refreshedAt}, ${res.openEventsChecked} open pre-match fixtures checked)`,
+      `**Verdict:** ${res.verdict}`,
+      "",
+      "**Top 3 Picks (Testing/Tracking):**",
+    ];
+    if (res.topPicks.length === 0) {
+      lines.push("- No open pre-match picks matched your filter right now.");
+    } else {
+      res.topPicks.forEach((p, idx) => {
+        lines.push(
+          `${idx + 1}. **${p.homeTeam} vs ${p.awayTeam}** (${p.league}, kickoff ${p.kickoff}) | Pick: **${p.pick}** @ **${p.odd}** | Implied: ${p.impliedProbPct}% | Est: ${p.estimatedHitPct}% | Edge: ${p.edgePct >= 0 ? "+" : ""}${p.edgePct}% (n=${p.sampleSize}, ${p.patternState})`,
+        );
+      });
+    }
+    if (res.topPatterns.length > 0) {
+      lines.push("", "**Top 3 Owner Patterns:**");
+      res.topPatterns.forEach((pat, idx) => {
+        lines.push(
+          `${idx + 1}. ${pat.name} [${pat.state}] | Pick: ${pat.pick} | Unseen: ${pat.unseenPicks} | Win: ${pat.winRatePct}% | ROI: ${pat.roiPct !== null ? `${pat.roiPct}%` : "N/A"}`,
+        );
+      });
+    }
+    lines.push("", `*${res.honestyNote}*`);
+    return lines.join("\n");
+  };
+
+  const formatOnDemandBookText = (res: OnDemandBookOrPaperResult): string => {
+    const title = res.isPaper
+      ? "**Paper Slip Logged (No Booking Code)**"
+      : res.ok && res.bookingCode
+        ? `**SportyBet Booking Code: \`${res.bookingCode}\`**`
+        : "**Booking Failed (Explained)**";
+    const lines: string[] = [title];
+    if (res.shareUrl) {
+      lines.push(`Open Slip: [SportyBet Booking ${res.bookingCode}](${res.shareUrl})`);
+    }
+    lines.push(
+      `**Total Odds:** ${res.totalOdds.toFixed(2)} | **Estimated Slip Chance:** ${res.slipChancePct}% (Implied: ${res.evidence.impliedSlipProbPct}%)`,
+      `**Kickoff Times:** ${res.kickoffTimes.length > 0 ? res.kickoffTimes.join(", ") : "None"}`,
+      `**Verdict:** ${res.verdict}`,
+    );
+    if (res.legs.length > 0) {
+      lines.push("", "**Selections & Evidence:**");
+      res.legs.forEach((l, idx) => {
+        lines.push(
+          `${idx + 1}. **${l.match}** (${l.league}, ${l.kickoff}) | **${l.pick}** @ ${l.odd.toFixed(2)} | Pattern: ${l.patternName} [${l.patternState}]`,
+        );
+      });
+    }
+    if (res.failureReasons.length > 0) {
+      lines.push("", "**Failure / Warning Details:**");
+      res.failureReasons.forEach((r) => lines.push(`- ${r}`));
+    }
+    lines.push("", `*${res.honestyNote}*`);
+    return lines.join("\n");
+  };
+
+  const formatMyBetsText = (res: OwnerBetsSummaryResult): string => {
+    const lines: string[] = [
+      `**Your Private Bets Summary** (refreshed ${res.refreshedAt})`,
+      `- **Real Booking Codes:** ${res.realCodes.won} Won | ${res.realCodes.lost} Lost | ${res.realCodes.pending} Pending (Win Rate: ${res.realCodes.winRatePct}%, Net: ${res.realCodes.netProfitUnits >= 0 ? "+" : ""}${res.realCodes.netProfitUnits}u)`,
+      `- **Paper Slips:** ${res.paperSlips.won} Won | ${res.paperSlips.lost} Lost | ${res.paperSlips.pending} Pending (Win Rate: ${res.paperSlips.winRatePct}%, Net: ${res.paperSlips.netProfitUnits >= 0 ? "+" : ""}${res.paperSlips.netProfitUnits}u)`,
+      `- **Individual Matches:** ${res.totalMatches.won} Won | ${res.totalMatches.lost} Lost | ${res.totalMatches.pending} Pending (${res.totalMatches.winRatePct}%)`,
+    ];
+    if (res.recent.length > 0) {
+      lines.push("", "**Recent Slips:**");
+      res.recent.slice(0, 8).forEach((b, idx) => {
+        const tag = b.isPaper ? "PAPER" : b.bookingCode || "CODE";
+        lines.push(
+          `${idx + 1}. [${tag}] ${b.label} | **${b.status}** | Odds ${b.totalOdds.toFixed(2)} | Legs ${b.legsWon}W/${b.legsLost}L of ${b.totalLegs}`,
+        );
+      });
+    }
+    return lines.join("\n");
+  };
+
+  // Zero-AI fast path for /analyse, /mybets, /paper, and plain "book <N> odds" requests!
+  if (resolvedSlashCmd?.command === "/analyse") {
+    const res = await runOnDemandAnalysis(serverOwnerId, slashRemainder);
+    return createInstantTextResponse(formatOnDemandAnalysisText(res));
+  }
+  if (resolvedSlashCmd?.command === "/mybets") {
+    const res = await getOwnerBetsSummary(serverOwnerId, 15);
+    return createInstantTextResponse(formatMyBetsText(res));
+  }
+  if (resolvedSlashCmd?.command === "/paper") {
+    const res = await runOnDemandBookOrPaper(serverOwnerId, {
+      spec: slashRemainder,
+      isPaper: true,
+      source: "chat",
+    });
+    return createInstantTextResponse(formatOnDemandBookText(res));
+  }
+  if (
+    /^\/?book\s+(?:me\s+)?\d+(?:\.\d+)?\s*odds?\b/i.test(trimmedLatest) ||
+    /^\/book\s+\d+(?:\.\d+)?\b/i.test(trimmedLatest)
+  ) {
+    const spec = trimmedLatest.replace(/^\/?book\s+/i, "").trim();
+    const res = await runOnDemandBookOrPaper(serverOwnerId, {
+      spec,
+      isPaper: false,
+      source: "chat",
+    });
+    return createInstantTextResponse(formatOnDemandBookText(res));
+  }
 
   // Zero AI memory pollution for /lab (/die, /run-lab, /analyze): intercept directly on server (0 AI tokens)
   if (resolvedSlashCmd?.command === "/lab") {

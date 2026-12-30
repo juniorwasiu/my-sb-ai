@@ -5,6 +5,7 @@ import {
   MCP_TOOLS_BY_NAME,
   getMcpPrompt,
   readMcpResource,
+  type McpExecutionContext,
 } from "./mcp-tools";
 
 export type JsonRpcId = string | number | null;
@@ -96,6 +97,7 @@ function negotiateProtocolVersion(clientVersion: unknown): string {
 
 async function handleSingleRequest(
   raw: unknown,
+  context?: McpExecutionContext,
 ): Promise<JsonRpcResponse | null> {
   if (!isPlainObject(raw)) {
     return makeError(
@@ -189,7 +191,7 @@ async function handleSingleRequest(
         }
 
         try {
-          const result = await tool.execute(rawArgs ?? {});
+          const result = await tool.execute(rawArgs ?? {}, context);
           return makeSuccess(id, {
             content: [
               {
@@ -303,6 +305,7 @@ async function handleSingleRequest(
  */
 export async function handleMcpJsonRpc(
   payload: unknown,
+  context?: McpExecutionContext,
 ): Promise<McpJsonRpcResult> {
   if (Array.isArray(payload)) {
     if (payload.length === 0) {
@@ -315,7 +318,7 @@ export async function handleMcpJsonRpc(
 
     const responses: JsonRpcResponse[] = [];
     for (const item of payload) {
-      const res = await handleSingleRequest(item);
+      const res = await handleSingleRequest(item, context);
       if (res !== null) {
         responses.push(res);
       }
@@ -323,7 +326,7 @@ export async function handleMcpJsonRpc(
     return responses.length > 0 ? responses : null;
   }
 
-  return handleSingleRequest(payload);
+  return handleSingleRequest(payload, context);
 }
 
 /**

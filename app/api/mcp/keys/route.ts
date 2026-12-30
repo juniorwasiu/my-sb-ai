@@ -4,7 +4,7 @@ import {
   createMcpKey,
   deleteMcpKey,
   getMcpAuthStatus,
-  listMcpKeys,
+  listMcpKeysAsync,
 } from "@/lib/mcp-keys";
 import { getMcpServerMetadata } from "@/lib/mcp-server";
 import { MCP_PROMPTS, MCP_RESOURCES, MCP_TOOLS } from "@/lib/mcp-tools";
@@ -25,10 +25,11 @@ export async function GET(req: Request) {
   if (!rl.ok) return rateLimitExceededResponse(rl);
 
   const meta = getMcpServerMetadata();
+  const keys = await listMcpKeysAsync();
   return NextResponse.json({
     ok: true,
     auth: getMcpAuthStatus(),
-    keys: listMcpKeys(),
+    keys,
     server: {
       ...meta,
       tools: MCP_TOOLS.map((t) => ({
@@ -63,14 +64,16 @@ export async function POST(req: Request) {
   try {
     const body = (await req.json().catch(() => ({}))) as {
       name?: string;
+      ownerId?: string;
     };
-    const created = await createMcpKey(body.name);
+    const created = await createMcpKey(body.name, { ownerId: body.ownerId });
+    const keys = await listMcpKeysAsync();
     return NextResponse.json({
       ok: true,
       key: created.key,
       plaintextToken: created.plaintextToken,
       auth: getMcpAuthStatus(),
-      keys: listMcpKeys(),
+      keys,
     });
   } catch (err) {
     const message =

@@ -26,6 +26,7 @@ import { Input } from "@/components/ui/input";
 
 interface PublicMcpKey {
   id: string;
+  ownerId?: string;
   name: string;
   prefix: string;
   createdAt: string;
@@ -675,6 +676,11 @@ export default function McpSetupPage() {
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+                        {k.ownerId && (
+                          <span className="font-mono">
+                            Owner: {k.ownerId.slice(0, 8)}...
+                          </span>
+                        )}
                         <span>Created: {formatDateTime(k.createdAt)}</span>
                         <span>Last used: {formatDateTime(k.lastUsedAt)}</span>
                       </div>

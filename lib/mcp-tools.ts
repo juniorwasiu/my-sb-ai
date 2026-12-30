@@ -15,6 +15,12 @@ import {
   type LabRun,
 } from "./lab-engine";
 import { sendFormattedEmail } from "./mailer";
+import {
+  getOwnerBetsSummary,
+  runOnDemandAnalysis,
+  runOnDemandBookOrPaper,
+} from "./on-demand-engine";
+import { saveOwnerIdea } from "./pattern-engine";
 import { PROJECT_LINKS } from "./project-links";
 import {
   backtestCustomRule,
@@ -42,12 +48,21 @@ export interface McpJsonSchema {
   additionalProperties?: boolean;
 }
 
+export interface McpExecutionContext {
+  ownerId?: string;
+}
+
 export interface McpToolDefinition {
   name: string;
   description: string;
   inputSchema: McpJsonSchema;
-  execute: (args: Record<string, unknown>) => Promise<unknown>;
+  execute: (
+    args: Record<string, unknown>,
+    context?: McpExecutionContext,
+  ) => Promise<unknown>;
 }
+
+const DEFAULT_LOCAL_OWNER_ID = "00000000-0000-4000-8000-000000000001";
 
 export interface McpResourceDefinition {
   uri: string;
@@ -1526,6 +1541,140 @@ export const MCP_TOOLS: McpToolDefinition[] = [
           description: l.description,
         })),
       };
+    },
+  },
+  {
+    name: "analyse_upcoming",
+    description:
+      "On-demand locked refresh + code-only ranking of open pre-match fixtures. Returns a short summary (top 3 patterns and top 3 picks, never raw rows) and honestly states 'no edge found' when 0 patterns meet the PROVEN 1,000+ unseen picks bar.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description:
+            "Optional plain-English focus (e.g. 'england over 1.5', 'spain 12', 'strong home').",
+        },
+        region: {
+          type: "string",
+          enum: ["ng", "gh", "ke", "tz", "ug", "zm"],
+          description: "SportyBet region (default 'ng').",
+        },
+      },
+      additionalProperties: false,
+    },
+    execute: async (args, context) => {
+      const ownerId = context?.ownerId || DEFAULT_LOCAL_OWNER_ID;
+      const query = asString(args.query) || "";
+      const region = (asString(args.region) || "ng") as
+        | "ng"
+        | "gh"
+        | "ke"
+        | "tz"
+        | "ug"
+        | "zm";
+      return runOnDemandAnalysis(ownerId, query, region);
+    },
+  },
+  {
+    name: "book_or_paper_slip",
+    description:
+      "Shared on-demand booking & paper-tracking pipeline: calls refresh(), checks open pre-match markets, ranks candidates (supports targetOdds like 'book 10 odds'), logs the slip privately under server-resolved owner_id, and returns bookingCode (or paper slip), evidence, slipChancePct, kickoffTimes, and explicit failureReasons.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        spec: {
+          type: "string",
+          description:
+            "Natural request (e.g. 'book 10 odds', 'england over 1.5 5 odds', '12 3 odds').",
+        },
+        targetOdds: {
+          type: "number",
+          description: "Optional minimum combined odds target (e.g. 10).",
+        },
+        isPaper: {
+          type: "boolean",
+          description:
+            "If true, tracks as a paper slip without generating a SportyBet booking code.",
+        },
+        region: {
+          type: "string",
+          enum: ["ng", "gh", "ke", "tz", "ug", "zm"],
+          description: "SportyBet region (default 'ng').",
+        },
+      },
+      additionalProperties: false,
+    },
+    execute: async (args, context) => {
+      const ownerId = context?.ownerId || DEFAULT_LOCAL_OWNER_ID;
+      const spec = asString(args.spec) || "";
+      const targetOdds =
+        typeof args.targetOdds === "number" && Number.isFinite(args.targetOdds)
+          ? args.targetOdds
+          : null;
+      const isPaper = Boolean(args.isPaper);
+      const region = (asString(args.region) || "ng") as
+        | "ng"
+        | "gh"
+        | "ke"
+        | "tz"
+        | "ug"
+        | "zm";
+      return runOnDemandBookOrPaper(ownerId, {
+        spec,
+        targetOdds,
+        isPaper,
+        source: "mcp",
+        region,
+      });
+    },
+  },
+  {
+    name: "get_my_bets",
+    description:
+      "Calls refresh() and returns ONLY the authenticated owner's private real booking codes and paper slips, showing losses as clearly as wins.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: {
+          type: "number",
+          description: "Max recent slips to return (default 15).",
+        },
+      },
+      additionalProperties: false,
+    },
+    execute: async (args, context) => {
+      const ownerId = context?.ownerId || DEFAULT_LOCAL_OWNER_ID;
+      const limit =
+        typeof args.limit === "number" && Number.isFinite(args.limit)
+          ? Math.max(1, Math.min(50, Math.floor(args.limit)))
+          : 15;
+      return getOwnerBetsSummary(ownerId, limit);
+    },
+  },
+  {
+    name: "save_user_idea",
+    description:
+      "Parses a plain-English betting pattern idea into structured conditions + pick and saves it privately under the server-resolved owner_id.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        rawText: {
+          type: "string",
+          description:
+            "Plain-English pattern idea (e.g. 'England strong home vs weak away home 1.5').",
+        },
+      },
+      required: ["rawText"],
+      additionalProperties: false,
+    },
+    execute: async (args, context) => {
+      const ownerId = context?.ownerId || DEFAULT_LOCAL_OWNER_ID;
+      const rawText = asString(args.rawText) || "";
+      if (!rawText) {
+        throw new Error("rawText is required.");
+      }
+      return saveOwnerIdea(ownerId, rawText);
     },
   },
 ];
