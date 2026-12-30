@@ -374,7 +374,7 @@ export default function LiveMatchesPage() {
                 <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                   {liveMatches.map((m) => (
                     <Link
-                      key={m.game_id}
+                      key={`${m.league}_${m.match_date}_${m.match_time}_${m.home_team}_${m.away_team}_${m.game_id}`}
                       href={`/match/${m.game_id}`}
                       className="group flex flex-col gap-2 rounded-xl border border-emerald-500/30 bg-card p-3 shadow-xs transition-colors hover:border-emerald-500/60 hover:bg-muted/20"
                     >
@@ -429,7 +429,7 @@ export default function LiveMatchesPage() {
                     const bookState = bookStates[m.game_id];
                     return (
                       <article
-                        key={m.game_id}
+                        key={`${m.league}_${m.match_date}_${m.match_time}_${m.home_team}_${m.away_team}_${m.game_id}`}
                         className="flex flex-col gap-2 rounded-xl border bg-card p-3 shadow-xs"
                       >
                         <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
@@ -621,7 +621,7 @@ export default function LiveMatchesPage() {
                         const isBookOpen = openBookGameId === m.game_id;
                         const bookState = bookStates[m.game_id];
                         return (
-                          <React.Fragment key={m.game_id}>
+                          <React.Fragment key={`${m.league}_${m.match_date}_${m.match_time}_${m.home_team}_${m.away_team}_${m.game_id}`}>
                             <tr className="hover:bg-muted/30">
                               <td className="px-3 py-2 font-mono font-semibold text-primary">
                                 {m.position ? `#${m.position}` : "-"}

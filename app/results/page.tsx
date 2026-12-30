@@ -309,7 +309,7 @@ export default function ResultsPage() {
                 const dc = getDoubleChanceBadge(m.score);
                 return (
                   <Link
-                    key={`${m.match_date}_${m.game_id}`}
+                    key={`${m.league}_${m.match_date}_${m.match_time}_${m.home_team}_${m.away_team}_${m.game_id}`}
                     href={`/match/${m.game_id}`}
                     className="flex flex-col gap-2 rounded-xl border bg-card p-3 shadow-xs transition-colors active:bg-muted/40"
                   >
@@ -388,7 +388,7 @@ export default function ResultsPage() {
                   {matches.map((m) => {
                     const dc = getDoubleChanceBadge(m.score);
                     return (
-                      <tr key={`${m.match_date}_${m.game_id}`} className="hover:bg-muted/30">
+                      <tr key={`${m.league}_${m.match_date}_${m.match_time}_${m.home_team}_${m.away_team}_${m.game_id}`} className="hover:bg-muted/30">
                         <td className="px-3 py-2 font-mono font-semibold text-primary">
                           {m.position ? `#${m.position}` : "-"}
                         </td>
