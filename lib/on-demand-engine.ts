@@ -525,8 +525,8 @@ export function rankUpcomingCandidates(
   const scored: CompactPickRecommendation[] = [];
 
   for (const ev of upcoming) {
-    // Strictly pre-match open fixtures only
-    if (ev.estimateStartTime <= nowMs + 15_000) continue;
+    // Strictly pre-match open fixtures only; skip any round that just started or is within 20s of kickoff
+    if (ev.status !== "UPCOMING" || ev.estimateStartTime <= nowMs + 20_000) continue;
     if (
       filter?.league &&
       ev.league.toLowerCase() !== filter.league.toLowerCase()
@@ -856,22 +856,50 @@ export async function runOnDemandBookOrPaper(
 
   await refresh({ ownerId, region });
 
-  const [ownerPats, eventsRes] = await Promise.all([
+  const [ownerPats, initialEventsRes] = await Promise.all([
     listOwnerPatterns(ownerId, 50).catch(() => ({
       ok: false,
       patterns: [] as PatternRecord[],
       error: null,
     })),
-    fetchVFootballEvents(region, false).catch(() => ({
+    fetchVFootballEvents(region, true).catch(() => ({
       live: [] as VFootballEvent[],
       upcoming: [] as VFootballEvent[],
     })),
   ]);
 
+  let eventsRes = initialEventsRes;
+  let ranked = rankUpcomingCandidates(
+    eventsRes.upcoming,
+    {
+      league: parsed.league,
+      pick: parsed.pick,
+      ownerPatterns: ownerPats.patterns,
+      dedupeByEvent: !targetOdds,
+    },
+    targetOdds ? 160 : 20,
+  );
+
+  // If a round just kicked off and left 0 open pre-match fixtures, wait briefly and roll over to the next round
+  if (ranked.length === 0) {
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    eventsRes = await fetchVFootballEvents(region, true).catch(() => eventsRes);
+    ranked = rankUpcomingCandidates(
+      eventsRes.upcoming,
+      {
+        league: parsed.league,
+        pick: parsed.pick,
+        ownerPatterns: ownerPats.patterns,
+        dedupeByEvent: !targetOdds,
+      },
+      targetOdds ? 160 : 20,
+    );
+  }
+
   const failureReasons: string[] = [];
   if (eventsRes.upcoming.length === 0) {
     failureReasons.push(
-      "SportyBet returned 0 open upcoming vFootball fixtures right now (markets may be between rounds or temporarily unreachable).",
+      `SportyBet returned 0 open upcoming vFootball fixtures right now (${eventsRes.live.length} LIVE in progress; markets may be rolling over to the next round).`,
     );
     return {
       ok: false,
@@ -897,17 +925,6 @@ export async function runOnDemandBookOrPaper(
       error: failureReasons[0],
     };
   }
-
-  const ranked = rankUpcomingCandidates(
-    eventsRes.upcoming,
-    {
-      league: parsed.league,
-      pick: parsed.pick,
-      ownerPatterns: ownerPats.patterns,
-      dedupeByEvent: !targetOdds,
-    },
-    targetOdds ? 160 : 20,
-  );
 
   if (ranked.length === 0) {
     failureReasons.push(

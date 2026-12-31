@@ -44,6 +44,7 @@ import {
 } from "./scraper-store";
 import {
   bookVFootballSelections,
+  fetchVFootballEvents,
   type BookSelectionInput,
 } from "./sporty-booker";
 
@@ -477,6 +478,92 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         1,
         100,
       );
+
+      // Single canonical fixture status source shared with book_or_paper_slip & analyse_matches
+      const liveEventsRes = await fetchVFootballEvents("ng", false).catch(() => null);
+      if (liveEventsRes && (liveEventsRes.live.length > 0 || liveEventsRes.upcoming.length > 0)) {
+        const leagueLower = league.trim().toLowerCase();
+        const searchLower = search.trim().toLowerCase();
+        const rawList =
+          status === "LIVE"
+            ? liveEventsRes.live
+            : status === "UPCOMING"
+              ? liveEventsRes.upcoming
+              : [...liveEventsRes.live, ...liveEventsRes.upcoming];
+
+        const extractOddsSummary = (ev: (typeof rawList)[number]) => {
+          const out: Record<string, number> = {};
+          for (const mk of ev.markets || []) {
+            const id = String(mk.id || "");
+            const spec = String(mk.specifier || "").toLowerCase();
+            for (const o of mk.outcomes || []) {
+              const d = String(o.desc || "").toLowerCase();
+              const val = Number(o.odds);
+              if (!Number.isFinite(val) || val <= 1.0) continue;
+              if (id === "1") {
+                if (d === "home" || d === "1") out.home_win = val;
+                else if (d === "draw" || d === "x") out.draw = val;
+                else if (d === "away" || d === "2") out.away_win = val;
+              } else if (id === "18" && spec.includes("2.5")) {
+                if (d.includes("over")) out.over = val;
+                else if (d.includes("under")) out.under = val;
+              } else if (id === "18" && spec.includes("1.5")) {
+                if (d.includes("over")) out.over_1_5 = val;
+                else if (d.includes("under")) out.under_1_5 = val;
+              }
+            }
+          }
+          return Object.keys(out).length > 0 ? out : null;
+        };
+
+        const filtered = rawList
+          .filter((ev) => {
+            if (hasLeagueFilter && !ev.league.toLowerCase().includes(leagueLower)) return false;
+            if (
+              searchLower &&
+              !ev.homeTeam.toLowerCase().includes(searchLower) &&
+              !ev.awayTeam.toLowerCase().includes(searchLower) &&
+              !ev.gameId.toLowerCase().includes(searchLower)
+            ) {
+              return false;
+            }
+            return true;
+          })
+          .map((ev) => {
+            const odds = extractOddsSummary(ev);
+            const bookable =
+              ev.status === "UPCOMING" &&
+              ev.estimateStartTime > Date.now() + 20_000 &&
+              Boolean(odds);
+            return stripNullish({
+              game_id: ev.gameId,
+              league: ev.league,
+              position: ev.position || null,
+              match_date: ev.matchDate,
+              match_time: ev.matchTime,
+              kickoff_utc: new Date(ev.estimateStartTime).toISOString(),
+              home_team: ev.homeTeam,
+              away_team: ev.awayTeam,
+              score: ev.score,
+              match_status: ev.matchStatus,
+              played_seconds: ev.playedSeconds,
+              status: ev.status,
+              bookable,
+              odds,
+            });
+          })
+          .filter((m) => (bookableOnly ? m.bookable : true));
+
+        return {
+          source: "sportybet:factsCenter (canonical live status)",
+          updated_at: new Date().toISOString(),
+          timezone: "Africa/Lagos (WAT, UTC+01:00)",
+          live_count: liveEventsRes.live.length,
+          upcoming_count: liveEventsRes.upcoming.length,
+          total_matching: filtered.length,
+          matches: filtered.slice(0, effectiveLimit),
+        };
+      }
 
       const res = queryLiveMatches({
         status,

@@ -209,22 +209,33 @@ function buildSportyHeaders(
   };
 }
 
+// SportyBet vFootball schedule times are displayed in Africa/Lagos (WAT = UTC+01:00)
+// regardless of whether the server runs in UTC (Coolify Docker) or local Windows time.
+const LAGOS_OFFSET_MS = 3600 * 1000;
+
+function toLagosShiftedDate(date: Date): Date {
+  return new Date(date.getTime() + LAGOS_OFFSET_MS);
+}
+
 function toISODate(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
+  const lagos = toLagosShiftedDate(date);
+  const y = lagos.getUTCFullYear();
+  const m = String(lagos.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(lagos.getUTCDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
 }
 
 function formatTime(date: Date): string {
-  const h = String(date.getHours()).padStart(2, "0");
-  const m = String(date.getMinutes()).padStart(2, "0");
+  const lagos = toLagosShiftedDate(date);
+  const h = String(lagos.getUTCHours()).padStart(2, "0");
+  const m = String(lagos.getUTCMinutes()).padStart(2, "0");
   return `${h}:${m}`;
 }
 
 function formatDayDateTime(date: Date): string {
+  const lagos = toLagosShiftedDate(date);
   const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  const day = days[date.getDay()] ?? "";
+  const day = days[lagos.getUTCDay()] ?? "";
   return `${day}, ${toISODate(date)} ${formatTime(date)}`;
 }
 
@@ -631,10 +642,12 @@ function parseRawEvent(
   const startDt = new Date(startMs);
   const matchStatus = String(ev.matchStatus || "").trim();
   const lowerStatus = matchStatus.toLowerCase();
-  const isLive =
+  const statusIndicatesLive =
     Boolean(matchStatus) &&
     lowerStatus !== "not start" &&
     lowerStatus !== "ended";
+  // Single canonical rule: if kickoff time has already passed, it is LIVE (never UPCOMING)
+  const isLive = statusIndicatesLive || startMs <= now.getTime();
 
   const rawScore = ev.setScore
     ? String(ev.setScore).trim().replace(/\s+/g, "").replace(":", "-")
@@ -749,7 +762,14 @@ async function fetchVFootballEventsUncached(
           const tId = String(t.id || "").trim();
           for (const rawEv of t.events || []) {
             const parsed = parseRawEvent(rawEv, t.categoryName || "", now, tId);
-            if (!parsed || liveMap.has(parsed.eventId)) continue;
+            if (!parsed) continue;
+            if (parsed.status === "LIVE" || parsed.estimateStartTime <= now.getTime()) {
+              parsed.status = "LIVE";
+              liveMap.set(parsed.eventId, parsed);
+              upcomingMap.delete(parsed.eventId);
+              continue;
+            }
+            if (liveMap.has(parsed.eventId)) continue;
             upcomingMap.set(parsed.eventId, parsed);
           }
         }
@@ -778,23 +798,25 @@ async function fetchVFootballEventsUncached(
         const eventId = String(m.event_id || "").trim();
         const gameId = String(m.game_id || "").trim();
         if (!eventId || !m.home_team || !m.away_team) return null;
-        const parsedMs = Date.parse(`${m.match_date}T${m.match_time}:00`);
+        const parsedMs = Date.parse(`${m.match_date}T${m.match_time}:00+01:00`);
         const estimateStartTime = Number.isFinite(parsedMs)
           ? parsedMs
           : Date.now() + 60_000;
+        const resolvedStatus: "LIVE" | "UPCOMING" =
+          status === "LIVE" || estimateStartTime <= Date.now() ? "LIVE" : "UPCOMING";
         const startDt = new Date(estimateStartTime);
         return {
           eventId,
           gameId,
           league: m.league,
-          matchDate: m.match_date,
-          matchTime: m.match_time,
+          matchDate: toISODate(startDt),
+          matchTime: formatTime(startDt),
           dayDateTime: formatDayDateTime(startDt),
           estimateStartTime,
           homeTeam: m.home_team,
           awayTeam: m.away_team,
-          status,
-          matchStatus: m.match_status || (status === "LIVE" ? "LIVE" : "Not start"),
+          status: resolvedStatus,
+          matchStatus: m.match_status || (resolvedStatus === "LIVE" ? "LIVE" : "Not start"),
           score: m.score ?? null,
           playedSeconds: m.played_seconds ?? null,
           position: m.position ?? 0,
