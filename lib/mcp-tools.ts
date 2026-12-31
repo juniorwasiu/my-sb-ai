@@ -25,6 +25,7 @@ import { PROJECT_LINKS } from "./project-links";
 import {
   getLivePreMatchOdds,
   querySupabaseHistory,
+  runOddsBenchmark,
   runStatisticalAudit,
 } from "./supabase-analytics";
 import {
@@ -1725,7 +1726,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         days: {
           type: "number",
           description:
-            "Lookback days anchored to latest stored match date (e.g. 30, 90, 365). Omit for all-time sample.",
+            "Lookback days anchored to latest stored match date (default 30; e.g. 7, 30, 90, 365).",
         },
         startDate: {
           type: "string",
@@ -1832,6 +1833,42 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         league: asString(args.league) || undefined,
         sampleLimit:
           typeof args.sampleLimit === "number" ? args.sampleLimit : 15_000,
+      });
+    },
+  },
+  {
+    name: "run_odds_benchmark",
+    description:
+      "Verified pre-match odds benchmark test: uses ONLY is_prematch=true & odds_timing='PREMATCH' snapshots joined to COMPLETED matches. Compares strictly past 30-day predictions vs margin-removed pre-match odds and tests odds alone vs odds + 30-day signal (past-only walk-forward), reporting Brier differences with 95% CIs by league and market plus return after margin. Says 'not enough data' when sample is small.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        league: {
+          type: "string",
+          description: "Optional league filter or 'ALL'.",
+        },
+        minOverallMatches: {
+          type: "number",
+          description: "Minimum completed verified pre-match matches required (default 500).",
+        },
+        minSliceObservations: {
+          type: "number",
+          description: "Minimum observations per league/market slice (default 100).",
+        },
+      },
+      additionalProperties: false,
+    },
+    execute: async (args) => {
+      return runOddsBenchmark({
+        league: asString(args.league) || undefined,
+        minOverallMatches:
+          typeof args.minOverallMatches === "number"
+            ? args.minOverallMatches
+            : undefined,
+        minSliceObservations:
+          typeof args.minSliceObservations === "number"
+            ? args.minSliceObservations
+            : undefined,
       });
     },
   },

@@ -102,8 +102,17 @@ export async function querySupabaseHistory(params: {
 
   let effectiveStart = params.startDate?.trim() || "";
   const effectiveEnd = params.endDate?.trim() || "";
+  // Default history window is 30 days (validated best window on 90-day walk-forward Brier audit)
+  const effectiveDays =
+    !effectiveStart && !effectiveEnd
+      ? typeof params.days === "number" && params.days > 0
+        ? params.days
+        : 30
+      : params.days && params.days > 0
+        ? params.days
+        : undefined;
 
-  if (!effectiveStart && params.days && params.days > 0) {
+  if (!effectiveStart && effectiveDays && effectiveDays > 0) {
     // Anchor to latest match_date in vf_matches so historical windows work cleanly
     const latestRes = await supabaseRest<Array<{ match_date: string }>>("vf_matches", {
       query: "select=match_date&status=eq.COMPLETED&order=match_date.desc&limit=1",
@@ -113,7 +122,7 @@ export async function querySupabaseHistory(params: {
         ? latestRes.data[0].match_date
         : new Date().toISOString().slice(0, 10);
     const anchorMs = Date.parse(`${anchorDate}T00:00:00Z`);
-    effectiveStart = new Date(anchorMs - (params.days - 1) * 86400 * 1000)
+    effectiveStart = new Date(anchorMs - (effectiveDays - 1) * 86400 * 1000)
       .toISOString()
       .slice(0, 10);
   }
@@ -633,5 +642,488 @@ export async function getLivePreMatchOdds(params?: {
     storedVerifiedPrematchSnapshotsInSupabase: storedCount.count ?? 0,
     count: items.length,
     matches: items,
+  };
+}
+
+interface BenchmarkObs {
+  matchDate: string;
+  league: string;
+  market: "1X2_Home" | "1X2_Draw" | "1X2_Away" | "Over_2_5" | "Over_1_5" | "GG";
+  y: number;
+  odd: number;
+  pOdds: number;
+  p30d: number;
+  pBlend: number;
+  wPast: number;
+}
+
+function meanAndCi95(values: number[]): { mean: number; ci95: [number, number]; significant: boolean } {
+  const n = values.length;
+  if (n === 0) return { mean: 0, ci95: [0, 0], significant: false };
+  const mean = values.reduce((a, v) => a + v, 0) / n;
+  if (n < 2) {
+    const r = Number(mean.toFixed(6));
+    return { mean: r, ci95: [r, r], significant: false };
+  }
+  let s2 = 0;
+  for (const v of values) s2 += (v - mean) ** 2;
+  const se = Math.sqrt(s2 / (n - 1) / n);
+  const lo = Number((mean - 1.96 * se).toFixed(6));
+  const hi = Number((mean + 1.96 * se).toFixed(6));
+  return {
+    mean: Number(mean.toFixed(6)),
+    ci95: [lo, hi],
+    significant: hi < 0 || lo > 0,
+  };
+}
+
+function summarizeBenchmarkSlice(
+  obs: BenchmarkObs[],
+  minRequired: number,
+): Record<string, unknown> {
+  const n = obs.length;
+  if (n === 0) {
+    return {
+      status: "not enough data",
+      n: 0,
+      minRequired,
+      reason: `0 verified pre-match observations available (need at least ${minRequired}).`,
+    };
+  }
+
+  let bOddsSum = 0;
+  let b30dSum = 0;
+  let bBlendSum = 0;
+  const d30VsOdds: number[] = [];
+  const dBlendVsOdds: number[] = [];
+  const roiProfits: number[] = [];
+  let betsPlaced = 0;
+  let betWins = 0;
+  let netProfit = 0;
+
+  for (const o of obs) {
+    const bOdds = (o.pOdds - o.y) ** 2;
+    const b30d = (o.p30d - o.y) ** 2;
+    const bBlend = (o.pBlend - o.y) ** 2;
+    bOddsSum += bOdds;
+    b30dSum += b30d;
+    bBlendSum += bBlend;
+    d30VsOdds.push(b30d - bOdds);
+    dBlendVsOdds.push(bBlend - bOdds);
+
+    // Return after margin: bet 1 unit at actual bookmaker odd ONLY when blended prob beats 1/odd
+    if (o.pBlend > 1 / o.odd) {
+      betsPlaced++;
+      const prof = o.y === 1 ? o.odd - 1 : -1;
+      if (o.y === 1) betWins++;
+      netProfit += prof;
+      roiProfits.push(prof * 100);
+    }
+  }
+
+  const diff30d = meanAndCi95(d30VsOdds);
+  const diffBlend = meanAndCi95(dBlendVsOdds);
+  const roiStats = meanAndCi95(roiProfits);
+  const enough = n >= minRequired;
+
+  return {
+    status: enough ? "tested" : "not enough data",
+    n,
+    minRequired,
+    ...(enough
+      ? {}
+      : {
+          reason: `Only ${n} verified pre-match observations available (need at least ${minRequired} for a reliable benchmark).`,
+        }),
+    brierOdds: Number((bOddsSum / n).toFixed(6)),
+    brier30d: Number((b30dSum / n).toFixed(6)),
+    brierOddsPlus30d: Number((bBlendSum / n).toFixed(6)),
+    diff30dVsOdds: diff30d.mean,
+    ci95Diff30dVsOdds: diff30d.ci95,
+    diffOddsPlus30dVsOdds: diffBlend.mean,
+    ci95DiffOddsPlus30dVsOdds: diffBlend.ci95,
+    blendBeatsOddsSignificantly: enough && diffBlend.ci95[1] < 0,
+    returnAfterMargin: {
+      betsPlaced,
+      wins: betWins,
+      winRatePct: betsPlaced ? Number(((betWins / betsPlaced) * 100).toFixed(2)) : 0,
+      netProfitUnits: Number(netProfit.toFixed(3)),
+      roiAfterMarginPct: betsPlaced ? Number(((netProfit / betsPlaced) * 100).toFixed(2)) : null,
+      ci95RoiPct: betsPlaced >= 2 ? roiStats.ci95.map((x) => Number(x.toFixed(2))) : null,
+    },
+  };
+}
+
+/**
+ * Odds Benchmark Test:
+ * 1. Uses ONLY verified pre-match snapshots (is_prematch = true AND odds_timing = 'PREMATCH')
+ *    joined to COMPLETED matches.
+ * 2. Compares strictly past 30-day predictions vs margin-removed pre-match odds on the exact same matches.
+ * 3. Tests odds alone vs odds + 30-day signal using strictly past walk-forward weights (zero leakage).
+ * 4. Reports Brier differences with 95% CIs by market and by league, plus return after margin.
+ * 5. Says "not enough data" when sample is below threshold (500 matches overall, 100 per slice).
+ */
+export async function runOddsBenchmark(params?: {
+  league?: string;
+  minOverallMatches?: number;
+  minSliceObservations?: number;
+}): Promise<Record<string, unknown>> {
+  const cfg = getSupabaseConfig();
+  if (!cfg) {
+    return {
+      ok: false,
+      error: "Supabase is not configured (set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY).",
+    };
+  }
+
+  const minOverall = Math.max(100, params?.minOverallMatches ?? 500);
+  const minSlice = Math.max(30, params?.minSliceObservations ?? 100);
+  const leagueFilter =
+    params?.league && params.league.toUpperCase() !== "ALL" ? params.league : null;
+
+  // 1. Fetch ALL verified PREMATCH snapshots (strictly captured_at < kickoff_at)
+  const rawOdds = await fetchPaginatedRows<VfOddsRow>(
+    "vf_prematch_odds",
+    "fixture_key,captured_at,kickoff_at,is_prematch,odds_timing,odd_1,odd_x,odd_2,odd_over_1_5,odd_under_1_5,odd_over_2_5,odd_under_2_5,odd_gg,odd_ng",
+    "is_prematch=eq.true&odds_timing=eq.PREMATCH",
+    "captured_at.asc,id.asc",
+    15_000,
+  );
+
+  // Latest strictly pre-match snapshot per fixture_key (closing pre-match odds)
+  const oddsByFixture = new Map<string, VfOddsRow>();
+  for (const r of rawOdds) {
+    if (r.is_prematch && r.odds_timing === "PREMATCH") {
+      oddsByFixture.set(r.fixture_key, r);
+    }
+  }
+
+  const fixtureKeys = Array.from(oddsByFixture.keys());
+  if (fixtureKeys.length === 0) {
+    return {
+      ok: true,
+      status: "not enough data",
+      verifiedPrematchSnapshots: 0,
+      completedVerifiedPrematchMatches: 0,
+      minOverallRequired: minOverall,
+      shouldWeight30dInEstimates: false,
+      weight30dInEstimates: 0,
+      verdict: "not enough data: 0 verified pre-match snapshots found in vf_prematch_odds.",
+    };
+  }
+
+  // 2. Fetch matching COMPLETED vf_matches rows
+  const completedMatches: VfMatchRow[] = [];
+  for (let i = 0; i < fixtureKeys.length; i += 80) {
+    const chunk = fixtureKeys
+      .slice(i, i + 80)
+      .map((k) => `"${k.replace(/"/g, "")}"`)
+      .join(",");
+    const leagueClause = leagueFilter ? `&league=eq.${encodeURIComponent(leagueFilter)}` : "";
+    const res = await supabaseRest<VfMatchRow[]>("vf_matches", {
+      query: `select=fixture_key,game_id,league,match_date,match_time,round_slot,home_team,away_team,score,ht_score,home_goals,away_goals,has_prematch_odds,odds_gap_reason&status=eq.COMPLETED&home_goals=not.is.null&away_goals=not.is.null${leagueClause}&fixture_key=in.(${encodeURIComponent(chunk)})`,
+      timeoutMs: 20_000,
+    });
+    if (res.ok && Array.isArray(res.data)) {
+      completedMatches.push(...res.data);
+    }
+  }
+
+  // Sort chronologically
+  completedMatches.sort(
+    (a, b) =>
+      a.match_date.localeCompare(b.match_date) ||
+      a.match_time.localeCompare(b.match_time) ||
+      a.fixture_key.localeCompare(b.fixture_key),
+  );
+
+  if (completedMatches.length === 0) {
+    return {
+      ok: true,
+      status: "not enough data",
+      verifiedPrematchSnapshots: fixtureKeys.length,
+      completedVerifiedPrematchMatches: 0,
+      minOverallRequired: minOverall,
+      shouldWeight30dInEstimates: false,
+      weight30dInEstimates: 0,
+      verdict: `not enough data: ${fixtureKeys.length} verified pre-match snapshots exist, but 0 are COMPLETED yet.`,
+    };
+  }
+
+  // 3. Build strictly past 30-day team + league lookup for each distinct date in completedMatches
+  // Group consecutive dates within 35 days into compact date intervals to minimize DB queries
+  const distinctDates = Array.from(new Set(completedMatches.map((m) => m.match_date))).sort();
+  const ranges: Array<{ start: string; end: string }> = [];
+  for (const d of distinctDates) {
+    const startMs = Date.parse(`${d}T00:00:00Z`) - 30 * 86400 * 1000;
+    const endMs = Date.parse(`${d}T00:00:00Z`) - 86400 * 1000;
+    const startISO = new Date(startMs).toISOString().slice(0, 10);
+    const endISO = new Date(endMs).toISOString().slice(0, 10);
+    const last = ranges[ranges.length - 1];
+    if (last && startISO <= last.end) {
+      if (endISO > last.end) last.end = endISO;
+    } else {
+      ranges.push({ start: startISO, end: endISO });
+    }
+  }
+
+  // Fetch strictly prior completed matches in those 30-day windows
+  // Use lightweight columns only (match_date, league, home_team, home_goals, away_goals)
+  type SlimHist = {
+    match_date: string;
+    league: string;
+    home_team: string;
+    home_goals: number;
+    away_goals: number;
+  };
+  const histByDate = new Map<string, SlimHist[]>();
+  for (const rng of ranges) {
+    const leagueClause = leagueFilter ? `&league=eq.${encodeURIComponent(leagueFilter)}` : "";
+    const histRows = await fetchPaginatedRows<SlimHist>(
+      "vf_matches",
+      "match_date,league,home_team,home_goals,away_goals",
+      `status=eq.COMPLETED&home_goals=not.is.null&away_goals=not.is.null&match_date=gte.${rng.start}&match_date=lte.${rng.end}${leagueClause}`,
+      "match_date.asc,fixture_key.asc",
+      60_000,
+    );
+    for (const hr of histRows) {
+      const list = histByDate.get(hr.match_date) || [];
+      list.push(hr);
+      histByDate.set(hr.match_date, list);
+    }
+  }
+
+  // Precompute strictly past 30-day stats for each target date
+  type StatAcc = { n: number; h: number; d: number; a: number; o25: number; o15: number; gg: number };
+  const statsForDate = new Map<
+    string,
+    { byTeam: Map<string, StatAcc>; byLeague: Map<string, StatAcc>; global: StatAcc }
+  >();
+  const allHistDates = Array.from(histByDate.keys()).sort();
+
+  for (const td of distinctDates) {
+    const tdMs = Date.parse(`${td}T00:00:00Z`);
+    const cutMs = tdMs - 30 * 86400 * 1000;
+    const byTeam = new Map<string, StatAcc>();
+    const byLeague = new Map<string, StatAcc>();
+    const global: StatAcc = { n: 0, h: 0, d: 0, a: 0, o25: 0, o15: 0, gg: 0 };
+
+    const add = (acc: StatAcc, hg: number, ag: number) => {
+      acc.n++;
+      if (hg > ag) acc.h++;
+      else if (hg === ag) acc.d++;
+      else acc.a++;
+      if (hg + ag >= 3) acc.o25++;
+      if (hg + ag >= 2) acc.o15++;
+      if (hg > 0 && ag > 0) acc.gg++;
+    };
+
+    for (const hd of allHistDates) {
+      const hMs = Date.parse(`${hd}T00:00:00Z`);
+      if (hMs < cutMs || hMs >= tdMs) continue;
+      for (const r of histByDate.get(hd)!) {
+        const hg = Number(r.home_goals);
+        const ag = Number(r.away_goals);
+        add(global, hg, ag);
+        const lgAcc = byLeague.get(r.league) || { n: 0, h: 0, d: 0, a: 0, o25: 0, o15: 0, gg: 0 };
+        add(lgAcc, hg, ag);
+        byLeague.set(r.league, lgAcc);
+        const tk = `${r.league}|${r.home_team}`;
+        const tmAcc = byTeam.get(tk) || { n: 0, h: 0, d: 0, a: 0, o25: 0, o15: 0, gg: 0 };
+        add(tmAcc, hg, ag);
+        byTeam.set(tk, tmAcc);
+      }
+    }
+    statsForDate.set(td, { byTeam, byLeague, global });
+  }
+
+  // 4. Construct raw market observations and compute strictly past-only walk-forward blend weights
+  const rawObs: Array<Omit<BenchmarkObs, "pBlend" | "wPast">> = [];
+  const PRIOR_N = 10;
+
+  for (const m of completedMatches) {
+    const o = oddsByFixture.get(m.fixture_key);
+    if (!o) continue;
+    const st = statsForDate.get(m.match_date);
+    if (!st || st.global.n === 0) continue;
+
+    const hg = Number(m.home_goals);
+    const ag = Number(m.away_goals);
+    const lg = st.byLeague.get(m.league) || st.global;
+    const tm = st.byTeam.get(`${m.league}|${m.home_team}`);
+
+    const shrunk = (key: keyof Omit<StatAcc, "n">) => {
+      const base = lg.n > 0 ? lg[key] / lg.n : st.global[key] / st.global.n;
+      if (!tm || tm.n === 0) return base;
+      return (tm[key] + PRIOR_N * base) / (tm.n + PRIOR_N);
+    };
+
+    // 1X2 (complete 3-way pre-match market required)
+    const o1 = Number(o.odd_1);
+    const ox = Number(o.odd_x);
+    const o2 = Number(o.odd_2);
+    if (o1 > 1.01 && ox > 1.01 && o2 > 1.01) {
+      const sum1x2 = 1 / o1 + 1 / ox + 1 / o2;
+      rawObs.push({
+        matchDate: m.match_date,
+        league: m.league,
+        market: "1X2_Home",
+        y: hg > ag ? 1 : 0,
+        odd: o1,
+        pOdds: 1 / o1 / sum1x2,
+        p30d: shrunk("h"),
+      });
+      rawObs.push({
+        matchDate: m.match_date,
+        league: m.league,
+        market: "1X2_Draw",
+        y: hg === ag ? 1 : 0,
+        odd: ox,
+        pOdds: 1 / ox / sum1x2,
+        p30d: shrunk("d"),
+      });
+      rawObs.push({
+        matchDate: m.match_date,
+        league: m.league,
+        market: "1X2_Away",
+        y: hg < ag ? 1 : 0,
+        odd: o2,
+        pOdds: 1 / o2 / sum1x2,
+        p30d: shrunk("a"),
+      });
+    }
+
+    // Over 2.5 (complete 2-way pre-match market required)
+    const ov25 = Number(o.odd_over_2_5);
+    const un25 = Number(o.odd_under_2_5);
+    if (ov25 > 1.01 && un25 > 1.01) {
+      const sum25 = 1 / ov25 + 1 / un25;
+      rawObs.push({
+        matchDate: m.match_date,
+        league: m.league,
+        market: "Over_2_5",
+        y: hg + ag >= 3 ? 1 : 0,
+        odd: ov25,
+        pOdds: 1 / ov25 / sum25,
+        p30d: shrunk("o25"),
+      });
+    }
+
+    // Over 1.5 (complete 2-way pre-match market required)
+    const ov15 = Number(o.odd_over_1_5);
+    const un15 = Number(o.odd_under_1_5);
+    if (ov15 > 1.01 && un15 > 1.01) {
+      const sum15 = 1 / ov15 + 1 / un15;
+      rawObs.push({
+        matchDate: m.match_date,
+        league: m.league,
+        market: "Over_1_5",
+        y: hg + ag >= 2 ? 1 : 0,
+        odd: ov15,
+        pOdds: 1 / ov15 / sum15,
+        p30d: shrunk("o15"),
+      });
+    }
+
+    // GG (complete 2-way pre-match market required)
+    const gg = Number(o.odd_gg);
+    const ng = Number(o.odd_ng);
+    if (gg > 1.01 && ng > 1.01) {
+      const sumGG = 1 / gg + 1 / ng;
+      rawObs.push({
+        matchDate: m.match_date,
+        league: m.league,
+        market: "GG",
+        y: hg > 0 && ag > 0 ? 1 : 0,
+        odd: gg,
+        pOdds: 1 / gg / sumGG,
+        p30d: shrunk("gg"),
+      });
+    }
+  }
+
+  // Strictly past-only walk-forward OLS blend per market (updates only after each matchDate finishes)
+  const finalObs: BenchmarkObs[] = [];
+  const pastFit = new Map<string, { n: number; sxy: number; sxx: number }>();
+  const obsByDate = new Map<string, Array<Omit<BenchmarkObs, "pBlend" | "wPast">>>();
+  for (const r of rawObs) {
+    const arr = obsByDate.get(r.matchDate) || [];
+    arr.push(r);
+    obsByDate.set(r.matchDate, arr);
+  }
+
+  for (const d of Array.from(obsByDate.keys()).sort()) {
+    const dayRows = obsByDate.get(d)!;
+    // Predict using ONLY strictly earlier dates' fit
+    for (const r of dayRows) {
+      const fit = pastFit.get(r.market) || { n: 0, sxy: 0, sxx: 0 };
+      const wPast =
+        fit.n >= 30 && fit.sxx > 1e-6
+          ? Math.max(0, Math.min(0.5, fit.sxy / fit.sxx))
+          : 0.15;
+      const pBlend = Math.max(0.01, Math.min(0.99, (1 - wPast) * r.pOdds + wPast * r.p30d));
+      finalObs.push({ ...r, pBlend, wPast: Number(wPast.toFixed(4)) });
+    }
+    // Now update pastFit with day d's realized outcomes for strictly future dates
+    for (const r of dayRows) {
+      const fit = pastFit.get(r.market) || { n: 0, sxy: 0, sxx: 0 };
+      const diffSig = r.p30d - r.pOdds;
+      fit.n++;
+      fit.sxy += (r.y - r.pOdds) * diffSig;
+      fit.sxx += diffSig * diffSig;
+      pastFit.set(r.market, fit);
+    }
+  }
+
+  const byMarket: Record<string, unknown> = {};
+  for (const mkt of ["1X2_Home", "1X2_Draw", "1X2_Away", "Over_2_5", "Over_1_5", "GG"] as const) {
+    byMarket[mkt] = summarizeBenchmarkSlice(
+      finalObs.filter((o) => o.market === mkt),
+      minSlice,
+    );
+  }
+
+  const leagues = Array.from(new Set(finalObs.map((o) => o.league))).sort();
+  const byLeague: Record<string, unknown> = {};
+  for (const lg of leagues) {
+    byLeague[lg] = summarizeBenchmarkSlice(
+      finalObs.filter((o) => o.league === lg),
+      minSlice,
+    );
+  }
+
+  const overallAllMarkets = summarizeBenchmarkSlice(finalObs, minOverall);
+  const overall1x2Home = summarizeBenchmarkSlice(
+    finalObs.filter((o) => o.market === "1X2_Home"),
+    minOverall,
+  );
+
+  const hasEnoughMatches = completedMatches.length >= minOverall;
+  const blendSignificantlyImproves =
+    hasEnoughMatches &&
+    Boolean(overallAllMarkets.blendBeatsOddsSignificantly);
+
+  return {
+    ok: true,
+    status: hasEnoughMatches ? "tested" : "not enough data",
+    verifiedPrematchOnly: true,
+    verifiedPrematchSnapshotsInDb: fixtureKeys.length,
+    completedVerifiedPrematchMatches: completedMatches.length,
+    minOverallMatchesRequired: minOverall,
+    minSliceObservationsRequired: minSlice,
+    dateSpan: `${completedMatches[0].match_date} to ${completedMatches[completedMatches.length - 1].match_date}`,
+    distinctDates,
+    defaultHistoryWindowDays: 30,
+    shouldWeight30dInEstimates: blendSignificantlyImproves,
+    weight30dInEstimates: blendSignificantlyImproves ? "enabled" : 0,
+    overallAllMarkets,
+    overall1x2Home,
+    byMarket,
+    byLeague,
+    verdict: !hasEnoughMatches
+      ? `not enough data: only ${completedMatches.length} completed matches have verified pre-match snapshots (need at least ${minOverall}). 30-day history is set as default for queries, but carries 0 weight in leg estimates until odds + 30d beats margin-removed odds with 95% CI < 0 on ${minOverall}+ verified pre-match matches.`
+      : blendSignificantlyImproves
+        ? "30-day signal significantly improves on margin-removed pre-match odds (95% CI strictly below 0)."
+        : "30-day signal does not beat margin-removed pre-match odds; keep 30-day weight at 0 in estimates.",
   };
 }

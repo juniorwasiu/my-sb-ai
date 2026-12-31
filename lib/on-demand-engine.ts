@@ -778,7 +778,7 @@ export async function runOnDemandAnalysis(
   const verdict =
     provenPatterns.length > 0
       ? `${provenPatterns.length} PROVEN pattern(s) active (1,000+ unseen picks).`
-      : "no edge found: 0 patterns have cleared the PROVEN bar (1,000+ unseen picks with positive ROI). Showing top 3 testing candidates for tracking only.";
+      : "no edge found: 0 patterns have cleared the PROVEN bar (1,000+ unseen picks with positive ROI). 30-day history is default for reporting only and carries 0 weight in estimates until it beats margin-removed odds.";
 
   return {
     ownerId,
