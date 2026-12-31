@@ -271,14 +271,16 @@ async function main() {
   }
 
   // ------------------------------------------------------------------
-  // TEST 6: WINDOW TEST REPORTS REAL DATE SPAN
+  // TEST 6: IN-SUPABASE 90-DAY WINDOW TEST WITH CIs & HISTORY GAPS
   // ------------------------------------------------------------------
-  const winAudit = await runStatisticalAudit({ test: "window", sampleLimit: 15_000 });
+  const winAudit = await runStatisticalAudit({ test: "window" });
   const wt = winAudit.windowTest as Record<string, unknown>;
-  assert.equal(winAudit.ok, true);
-  assert.ok(typeof wt?.dbDateSpan === "string" && wt.dbDateSpan.includes(" to "), "windowTest.dbDateSpan required");
-  assert.ok(typeof wt?.sampleDateSpan === "string" && wt.sampleDateSpan.includes(" to "), "windowTest.sampleDateSpan required");
-  assert.ok(typeof wt?.evaluatedTestDateSpan === "string", "windowTest.evaluatedTestDateSpan required");
+  assert.equal(winAudit.ok, true, `Window audit failed (ensure supabase/window_audit_rpc.sql is installed): ${winAudit.error}`);
+  assert.equal(wt?.aggregatedInSupabase, true, "Window test must aggregate inside Supabase");
+  assert.ok(Number(wt?.testDays) >= 90, `Window test must evaluate >= 90 days, got ${wt?.testDays}`);
+  assert.ok(wt?.historyGapsSince2021, "Window test must report historyGapsSince2021");
+  assert.ok(Array.isArray(wt?.windows) && wt.windows.length === 4, "Window test must report 1d, 7d, 30d, 365d");
+  assert.ok(Array.isArray(wt?.pairwiseDifferences), "Window test must report pairwise Brier differences with CIs");
 
   console.log(
     JSON.stringify(
@@ -326,14 +328,7 @@ async function main() {
             kickoffTimes: liveBook10.kickoffTimes.slice(0, 4),
             verdict: liveBook10.verdict,
           },
-          windowTestDateSpan: {
-            dbDateSpan: wt.dbDateSpan,
-            sampleDateSpan: wt.sampleDateSpan,
-            sampleDistinctDays: wt.sampleDistinctDays,
-            evaluatedTestDateSpan: wt.evaluatedTestDateSpan,
-            effectiveMaxLookbackDays: wt.effectiveMaxLookbackDays,
-            windows: wt.windows,
-          },
+          windowTestInSupabase: wt,
         },
       },
       null,

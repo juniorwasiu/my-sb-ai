@@ -281,6 +281,44 @@ export async function runStatisticalAudit(params?: {
   const dbOldestDate = minDateRes.ok && minDateRes.data?.[0]?.match_date ? minDateRes.data[0].match_date : null;
   const dbNewestDate = maxDateRes.ok && maxDateRes.data?.[0]?.match_date ? maxDateRes.data[0].match_date : null;
 
+  // For pure window audits, aggregate 100% inside Supabase Postgres (zero raw row sampling!)
+  if (mode === "window") {
+    const rpcRes = await supabaseRest<Record<string, unknown>>("rpc/vf_window_audit", {
+      method: "POST",
+      body: {
+        p_league:
+          params?.league && params.league.toUpperCase() !== "ALL"
+            ? params.league
+            : null,
+        p_test_days: 90,
+      },
+      timeoutMs: 45_000,
+    });
+
+    if (rpcRes.ok && rpcRes.data) {
+      return {
+        ok: true,
+        source: "supabase:rpc/vf_window_audit (in-database full aggregation)",
+        totalMatchesInDb: totalDbRes.count ?? null,
+        dbDateSpan:
+          dbOldestDate && dbNewestDate ? `${dbOldestDate} to ${dbNewestDate}` : null,
+        windowTest: rpcRes.data,
+        verdict:
+          "Aggregated inside Supabase over all completed matches. Any window lacking full lookback coverage across all 90 test days is explicitly marked 'not tested'.",
+      };
+    }
+
+    return {
+      ok: false,
+      source: "supabase:rpc/vf_window_audit",
+      error: `In-Supabase RPC public.vf_window_audit is not installed or failed (HTTP ${rpcRes.status}: ${rpcRes.error || "unknown"}). Run supabase/window_audit_rpc.sql once in Supabase SQL Editor.`,
+      windowTest: {
+        status: "not tested",
+        reason: "Install supabase/window_audit_rpc.sql in Supabase SQL Editor to run full in-database 90-day aggregation without client row sampling.",
+      },
+    };
+  }
+
   const descRows = await fetchPaginatedRows<VfMatchRow>(
     "vf_matches",
     "fixture_key,game_id,league,match_date,match_time,round_slot,home_team,away_team,score,ht_score,home_goals,away_goals,has_prematch_odds,odds_gap_reason",
@@ -402,122 +440,27 @@ export async function runStatisticalAudit(params?: {
     };
   }
 
-  if (mode === "all" || mode === "window") {
-    const byDate = new Map<string, VfMatchRow[]>();
-    for (const m of matches) {
-      const list = byDate.get(m.match_date) || [];
-      list.push(m);
-      byDate.set(m.match_date, list);
-    }
-    const dates = Array.from(byDate.keys()).sort();
-    const windows = [1, 7, 30, 365];
-    const dailyTeam = new Map<string, Map<string, { n: number; hw: number; o25: number }>>();
-    for (const d of dates) {
-      const tm = new Map<string, { n: number; hw: number; o25: number }>();
-      for (const m of byDate.get(d)!) {
-        const k = `${m.league}|${m.home_team}`;
-        const acc = tm.get(k) || { n: 0, hw: 0, o25: 0 };
-        acc.n++;
-        if (Number(m.home_goals) > Number(m.away_goals)) acc.hw++;
-        if (Number(m.home_goals) + Number(m.away_goals) >= 3) acc.o25++;
-        tm.set(k, acc);
-      }
-      dailyTeam.set(d, tm);
-    }
-
-    const totalH = matches.filter((m) => Number(m.home_goals) > Number(m.away_goals)).length;
-    const totalO = matches.filter((m) => Number(m.home_goals) + Number(m.away_goals) >= 3).length;
-    const baseH = totalH / matches.length;
-    const baseO = totalO / matches.length;
-
-    const testStart = Math.max(7, dates.length - 15);
-    const winAgg: Record<number, { n: number; bh: number; bo: number }> = {
-      1: { n: 0, bh: 0, bo: 0 },
-      7: { n: 0, bh: 0, bo: 0 },
-      30: { n: 0, bh: 0, bo: 0 },
-      365: { n: 0, bh: 0, bo: 0 },
-    };
-    let baseN = 0, baseBH = 0, baseBO = 0;
-
-    for (let i = testStart; i < dates.length; i++) {
-      const td = dates[i];
-      const tMs = Date.parse(`${td}T00:00:00Z`);
-      const maps: Record<number, Map<string, { n: number; hw: number; o25: number }>> = {
-        1: new Map(),
-        7: new Map(),
-        30: new Map(),
-        365: new Map(),
-      };
-      for (const w of windows) {
-        const cut = tMs - w * 86400 * 1000;
-        for (let j = i - 1; j >= 0; j--) {
-          if (Date.parse(`${dates[j]}T00:00:00Z`) < cut) break;
-          for (const [k, v] of dailyTeam.get(dates[j])!.entries()) {
-            const acc = maps[w].get(k) || { n: 0, hw: 0, o25: 0 };
-            acc.n += v.n; acc.hw += v.hw; acc.o25 += v.o25;
-            maps[w].set(k, acc);
-          }
-        }
-      }
-
-      for (const m of byDate.get(td)!) {
-        const hw = Number(m.home_goals) > Number(m.away_goals) ? 1 : 0;
-        const o25 = Number(m.home_goals) + Number(m.away_goals) >= 3 ? 1 : 0;
-        baseN++; baseBH += (baseH - hw) ** 2; baseBO += (baseO - o25) ** 2;
-        const tk = `${m.league}|${m.home_team}`;
-        for (const w of windows) {
-          const ts = maps[w].get(tk);
-          const pH = ts ? (ts.hw + 10 * baseH) / (ts.n + 10) : baseH;
-          const pO = ts ? (ts.o25 + 10 * baseO) / (ts.n + 10) : baseO;
-          winAgg[w].n++; winAgg[w].bh += (pH - hw) ** 2; winAgg[w].bo += (pO - o25) ** 2;
-        }
-      }
-    }
-
-    const evaluatedDates = dates.slice(testStart);
-    const sampleFirstDate = dates[0] || "";
-    const sampleLastDate = dates[dates.length - 1] || "";
-    const evalFirstDate = evaluatedDates[0] || "";
-    const evalLastDate = evaluatedDates[evaluatedDates.length - 1] || "";
-    const effectiveMaxLookbackDays =
-      sampleFirstDate && evalFirstDate
-        ? Math.max(
-            0,
-            Math.round(
-              (Date.parse(`${evalFirstDate}T00:00:00Z`) -
-                Date.parse(`${sampleFirstDate}T00:00:00Z`)) /
-                86400000,
-            ),
-          )
-        : 0;
-
-    result.windowTest = {
-      dbDateSpan:
-        dbOldestDate && dbNewestDate
-          ? `${dbOldestDate} to ${dbNewestDate}`
-          : `${sampleFirstDate} to ${sampleLastDate}`,
-      sampleDateSpan: `${sampleFirstDate} to ${sampleLastDate}`,
-      sampleDistinctDays: dates.length,
-      evaluatedTestDateSpan:
-        evalFirstDate && evalLastDate
-          ? `${evalFirstDate} to ${evalLastDate}`
-          : "none (need at least 8 distinct days in sample)",
-      effectiveMaxLookbackDays,
-      testDays: evaluatedDates.length,
-      testMatches: baseN,
-      constantBaseline: {
-        brierHome: baseN ? Number((baseBH / baseN).toFixed(5)) : null,
-        brierOver25: baseN ? Number((baseBO / baseN).toFixed(5)) : null,
+  if (mode === "all") {
+    const rpcRes = await supabaseRest<Record<string, unknown>>("rpc/vf_window_audit", {
+      method: "POST",
+      body: {
+        p_league:
+          params?.league && params.league.toUpperCase() !== "ALL"
+            ? params.league
+            : null,
+        p_test_days: 90,
       },
-      windows: windows.map((w) => ({
-        requestedWindowDays: w,
-        actualAvailableLookbackDays: Math.min(w, effectiveMaxLookbackDays),
-        truncatedBySample: effectiveMaxLookbackDays < w,
-        n: winAgg[w].n,
-        brierHome: winAgg[w].n ? Number((winAgg[w].bh / winAgg[w].n).toFixed(5)) : null,
-        brierOver25: winAgg[w].n ? Number((winAgg[w].bo / winAgg[w].n).toFixed(5)) : null,
-      })),
-    };
+      timeoutMs: 45_000,
+    });
+
+    if (rpcRes.ok && rpcRes.data) {
+      result.windowTest = rpcRes.data;
+    } else {
+      result.windowTest = {
+        status: "not tested",
+        reason: `In-Supabase RPC public.vf_window_audit not available (HTTP ${rpcRes.status}: ${rpcRes.error || "unknown"}). Run supabase/window_audit_rpc.sql in Supabase SQL Editor.`,
+      };
+    }
   }
 
   if (mode === "all" || mode === "fairness") {
