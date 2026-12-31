@@ -862,9 +862,13 @@ export async function runOnDemandBookOrPaper(
       patterns: [] as PatternRecord[],
       error: null,
     })),
-    fetchVFootballEvents(region, true).catch(() => ({
+    fetchVFootballEvents(region, true).catch((err) => ({
       live: [] as VFootballEvent[],
       upcoming: [] as VFootballEvent[],
+      upcomingDiagnostics: [],
+      upcomingFetchError: err instanceof Error ? err.message : String(err),
+      usedLastGoodFallback: false,
+      lastGoodUpdatedAt: null,
     })),
   ]);
 
@@ -899,7 +903,9 @@ export async function runOnDemandBookOrPaper(
   const failureReasons: string[] = [];
   if (eventsRes.upcoming.length === 0) {
     failureReasons.push(
-      `SportyBet returned 0 open upcoming vFootball fixtures right now (${eventsRes.live.length} LIVE in progress; markets may be rolling over to the next round).`,
+      eventsRes.upcomingFetchError
+        ? `Upstream SportyBet error (NOT "no matches"): ${eventsRes.upcomingFetchError}`
+        : `SportyBet returned 0 open upcoming vFootball fixtures right now (${eventsRes.live.length} LIVE in progress; markets may be rolling over to the next round).`,
     );
     return {
       ok: false,
@@ -928,7 +934,9 @@ export async function runOnDemandBookOrPaper(
 
   if (ranked.length === 0) {
     failureReasons.push(
-      `No open pre-match markets matched your filter (${params.spec || "all upcoming"}). Markets may be closed or suspended for that league/pick.`,
+      eventsRes.upcomingFetchError
+        ? `Upstream SportyBet error (NOT "no matches"): ${eventsRes.upcomingFetchError}`
+        : `No open pre-match markets matched your filter (${params.spec || "all upcoming"}). Markets may be closed or suspended for that league/pick.`,
     );
     return {
       ok: false,

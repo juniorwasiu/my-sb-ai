@@ -681,113 +681,299 @@ function parseRawEvent(
   };
 }
 
+export interface UpcomingPageDiagnostic {
+  page: number;
+  httpStatus: number | null;
+  bizCode: number | null;
+  totalNum: number | null;
+  tournamentsCount: number;
+  eventsCount: number;
+  rawPreview: string;
+  error: string | null;
+}
+
+export interface FetchVFootballEventsResult {
+  live: VFootballEvent[];
+  upcoming: VFootballEvent[];
+  upcomingDiagnostics: UpcomingPageDiagnostic[];
+  upcomingFetchError: string | null;
+  usedLastGoodFallback: boolean;
+  lastGoodUpdatedAt: string | null;
+}
+
 const EVENTS_CACHE_TTL_MS = 4_000;
+const LAST_GOOD_MAX_AGE_MS = 30 * 60_000; // Future rounds span 4+ hours; prune kicked-off matches on every read
+
 const eventsFetchCache = new Map<
   SportyRegion,
   {
     expiresAt: number;
-    promise: Promise<{ live: VFootballEvent[]; upcoming: VFootballEvent[] }>;
+    promise: Promise<FetchVFootballEventsResult>;
   }
 >();
 
+const lastGoodUpcomingByRegion = new Map<
+  SportyRegion,
+  {
+    events: VFootballEvent[];
+    updatedAt: string;
+    updatedAtMs: number;
+  }
+>();
+
+function pruneStartedFromLastGood(
+  region: SportyRegion,
+  nowMs: number,
+  liveEventIds: Set<string>,
+): { events: VFootballEvent[]; updatedAt: string | null } {
+  const saved = lastGoodUpcomingByRegion.get(region);
+  if (!saved || nowMs - saved.updatedAtMs > LAST_GOOD_MAX_AGE_MS) {
+    return { events: [], updatedAt: null };
+  }
+  const stillUpcoming = saved.events.filter(
+    (ev) => ev.estimateStartTime > nowMs && !liveEventIds.has(ev.eventId),
+  );
+  if (stillUpcoming.length !== saved.events.length) {
+    saved.events = stillUpcoming;
+  }
+  return { events: stillUpcoming, updatedAt: saved.updatedAt };
+}
+
 async function fetchVFootballEventsUncached(
   region: SportyRegion,
-): Promise<{ live: VFootballEvent[]; upcoming: VFootballEvent[] }> {
+): Promise<FetchVFootballEventsResult> {
   const headers = buildSportyHeaders(region, false);
   const now = new Date();
+  const nowMs = now.getTime();
   const liveMap = new Map<string, VFootballEvent>();
   const upcomingMap = new Map<string, VFootballEvent>();
+  const upcomingDiagnostics: UpcomingPageDiagnostic[] = [];
+  let expectedTotalNum: number | null = null;
+  let liveFetched = false;
 
-  const fetchBatch = async (pages: number[]) => {
+  const fetchLiveOnce = async () => {
+    if (liveFetched) return;
     const liveUrl = `https://www.sportybet.com/api/${region}/factsCenter/liveOrPrematchEvents?sportId=${encodeURIComponent(VFOOTBALL_SPORT_ID)}&marketId=1,18,10,19,20,29&_t=${Date.now()}`;
-    const upcomingUrls = pages.map(
-      (pageNum) =>
-        `https://www.sportybet.com/api/${region}/factsCenter/pcUpcomingEvents?sportId=${encodeURIComponent(VFOOTBALL_SPORT_ID)}&marketId=1,18,10,19,20,29&pageSize=100&pageNum=${pageNum}&_t=${Date.now()}`,
-    );
-
-    const [liveRes, ...upResponses] = await Promise.allSettled([
-      fetch(liveUrl, { headers, signal: AbortSignal.timeout(10000) }),
-      ...upcomingUrls.map((u) =>
-        fetch(u, { headers, signal: AbortSignal.timeout(10000) }),
-      ),
-    ]);
-
-    if (liveRes.status === "fulfilled" && liveRes.value.ok) {
-      try {
-        const json = (await liveRes.value.json()) as {
-          data?:
-            | Array<{ id?: string; categoryName?: string; events?: RawSportyEvent[] }>
-            | {
-                tournaments?: Array<{
-                  id?: string;
-                  categoryName?: string;
-                  events?: RawSportyEvent[];
-                }>;
-              };
-        };
-        const tournaments = Array.isArray(json?.data)
-          ? json.data
-          : json?.data?.tournaments || [];
-        for (const t of tournaments) {
-          const tId = String(t.id || "").trim();
-          for (const rawEv of t.events || []) {
-            const parsed = parseRawEvent(rawEv, t.categoryName || "", now, tId);
-            if (!parsed) continue;
-            if (parsed.status === "LIVE") {
-              liveMap.set(parsed.eventId, parsed);
-            } else {
-              upcomingMap.set(parsed.eventId, parsed);
-            }
-          }
-        }
-      } catch {
-        // Ignore malformed live payload; upcoming pages may still succeed
-      }
-    }
-
-    for (const res of upResponses) {
-      if (res.status !== "fulfilled" || !res.value.ok) continue;
-      try {
-        const json = (await res.value.json()) as {
-          data?: {
-            tournaments?: Array<{
-              id?: string;
-              categoryName?: string;
-              events?: RawSportyEvent[];
-            }>;
-          };
-        };
-        const tournaments = json?.data?.tournaments || [];
-        for (const t of tournaments) {
-          const tId = String(t.id || "").trim();
-          for (const rawEv of t.events || []) {
-            const parsed = parseRawEvent(rawEv, t.categoryName || "", now, tId);
-            if (!parsed) continue;
-            if (parsed.status === "LIVE" || parsed.estimateStartTime <= now.getTime()) {
-              parsed.status = "LIVE";
-              liveMap.set(parsed.eventId, parsed);
-              upcomingMap.delete(parsed.eventId);
-              continue;
-            }
-            if (liveMap.has(parsed.eventId)) continue;
+    try {
+      const liveRes = await fetch(liveUrl, { headers, signal: AbortSignal.timeout(10000) });
+      if (!liveRes.ok) return;
+      liveFetched = true;
+      const json = (await liveRes.json()) as {
+        data?:
+          | Array<{ id?: string; categoryName?: string; events?: RawSportyEvent[] }>
+          | {
+              tournaments?: Array<{
+                id?: string;
+                categoryName?: string;
+                events?: RawSportyEvent[];
+              }>;
+            };
+      };
+      const tournaments = Array.isArray(json?.data)
+        ? json.data
+        : json?.data?.tournaments || [];
+      for (const t of tournaments) {
+        const tId = String(t.id || "").trim();
+        for (const rawEv of t.events || []) {
+          const parsed = parseRawEvent(rawEv, t.categoryName || "", now, tId);
+          if (!parsed) continue;
+          if (parsed.status === "LIVE" || parsed.estimateStartTime <= nowMs) {
+            parsed.status = "LIVE";
+            liveMap.set(parsed.eventId, parsed);
+          } else {
             upcomingMap.set(parsed.eventId, parsed);
           }
         }
-      } catch {
-        // Ignore single page parse error
       }
+    } catch {
+      // Live fetch error does not block upcoming fetches
     }
   };
 
-  await fetchBatch([1, 2, 3, 4, 5]);
+  const fetchUpcomingPages = async (pages: number[]): Promise<number[]> => {
+    const failedPages: number[] = [];
+    const results = await Promise.allSettled(
+      pages.map(async (pageNum) => {
+        const url = `https://www.sportybet.com/api/${region}/factsCenter/pcUpcomingEvents?sportId=${encodeURIComponent(VFOOTBALL_SPORT_ID)}&marketId=1,18,10,19,20,29&pageSize=100&pageNum=${pageNum}&_t=${Date.now()}`;
+        try {
+          const res = await fetch(url, { headers, signal: AbortSignal.timeout(10000) });
+          const rawText = await res.text();
+          const rawPreview = rawText.slice(0, 180).replace(/\s+/g, " ");
+          let json: {
+            bizCode?: number;
+            message?: string;
+            data?: {
+              totalNum?: number;
+              tournaments?: Array<{
+                id?: string;
+                categoryName?: string;
+                events?: RawSportyEvent[];
+              }>;
+            };
+          } | null = null;
+          try {
+            json = JSON.parse(rawText);
+          } catch {
+            json = null;
+          }
 
-  // Retry once after a short delay if SportyBet returned an empty burst
-  if (liveMap.size === 0 && upcomingMap.size === 0) {
-    await new Promise((resolve) => setTimeout(resolve, 350));
-    await fetchBatch([1, 2, 3]);
+          const bizCode = typeof json?.bizCode === "number" ? json.bizCode : null;
+          const totalNum =
+            typeof json?.data?.totalNum === "number" ? json.data.totalNum : null;
+          if (totalNum !== null && (expectedTotalNum === null || totalNum > expectedTotalNum)) {
+            expectedTotalNum = totalNum;
+          }
+          const tournaments = json?.data?.tournaments || [];
+          let evCount = 0;
+          for (const t of tournaments) {
+            const tId = String(t.id || "").trim();
+            for (const rawEv of t.events || []) {
+              evCount++;
+              const parsed = parseRawEvent(rawEv, t.categoryName || "", now, tId);
+              if (!parsed) continue;
+              if (parsed.status === "LIVE" || parsed.estimateStartTime <= nowMs) {
+                parsed.status = "LIVE";
+                liveMap.set(parsed.eventId, parsed);
+                upcomingMap.delete(parsed.eventId);
+                continue;
+              }
+              if (liveMap.has(parsed.eventId)) continue;
+              upcomingMap.set(parsed.eventId, parsed);
+            }
+          }
+
+          const isPage1Empty = pageNum === 1 && evCount === 0;
+          const errMsg = !res.ok
+            ? `HTTP ${res.status}`
+            : bizCode !== 10000
+              ? `bizCode ${bizCode ?? "null"} (${json?.message || "non-10000"})`
+              : isPage1Empty
+                ? "Empty page 1 (0 upcoming events returned)"
+                : null;
+
+          const diag: UpcomingPageDiagnostic = {
+            page: pageNum,
+            httpStatus: res.status,
+            bizCode,
+            totalNum,
+            tournamentsCount: tournaments.length,
+            eventsCount: evCount,
+            rawPreview,
+            error: errMsg,
+          };
+          upcomingDiagnostics.push(diag);
+          if (errMsg) failedPages.push(pageNum);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          upcomingDiagnostics.push({
+            page: pageNum,
+            httpStatus: null,
+            bizCode: null,
+            totalNum: null,
+            tournamentsCount: 0,
+            eventsCount: 0,
+            rawPreview: "",
+            error: msg,
+          });
+          failedPages.push(pageNum);
+        }
+      }),
+    );
+    void results;
+    return failedPages;
+  };
+
+  // Fetch live + pages 1..2 first (200 upcoming fixtures), then pages 3..4 gently to avoid SportyBet burst rate-limits
+  const [, failed12] = await Promise.all([
+    fetchLiveOnce(),
+    fetchUpcomingPages([1, 2]),
+  ]);
+  const failed34 =
+    expectedTotalNum === null || expectedTotalNum > 200
+      ? await fetchUpcomingPages([3, 4])
+      : [];
+  const failedAttempt1 = [...failed12, ...failed34];
+
+  // Retry failed pages OR retry page 1..3 if upcoming came back empty (even when live > 0!)
+  const retryTargets =
+    upcomingMap.size === 0
+      ? [1, 2, 3]
+      : failedAttempt1.length > 0
+        ? failedAttempt1
+        : [];
+  if (retryTargets.length > 0) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const failedAttempt2 = await fetchUpcomingPages(retryTargets);
+    if (upcomingMap.size === 0 || failedAttempt2.length > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      await fetchUpcomingPages(upcomingMap.size === 0 ? [1, 2] : failedAttempt2);
+    }
   }
 
-  // Fallback to fresh local live_matches.json when SportyBet list endpoints are temporarily blocked
+  // Log concise raw diagnostic summary on every uncached call
+  const diagSummary = upcomingDiagnostics
+    .slice(-6)
+    .map(
+      (d) =>
+        `p${d.page}:HTTP=${d.httpStatus ?? "ERR"},biz=${d.bizCode ?? "?"},evs=${d.eventsCount}${d.error ? `(${d.error})` : ""}`,
+    )
+    .join(" | ");
+  console.log(
+    `[SportyBet:upcoming] region=${region} live=${liveMap.size} upcoming=${upcomingMap.size} expectedTotal=${expectedTotalNum ?? "?"} | ${diagSummary}`,
+  );
+
+  // Determine if upstream upcoming fetch failed or returned suspiciously empty/partial data
+  const pageErrors = upcomingDiagnostics
+    .filter((d) => d.error !== null)
+    .map((d) => `page ${d.page}: ${d.error}`);
+  const suspiciouslyPartial =
+    upcomingMap.size === 0 ||
+    (expectedTotalNum !== null &&
+      expectedTotalNum >= 100 &&
+      upcomingMap.size < Math.floor(expectedTotalNum * 0.5));
+
+  let upcomingFetchError: string | null = null;
+  if (upcomingMap.size === 0) {
+    upcomingFetchError =
+      pageErrors.length > 0
+        ? `SportyBet upcoming fetch failed after retries (${pageErrors.slice(-3).join("; ")})`
+        : "SportyBet pcUpcomingEvents returned 0 upcoming events after retries (upstream empty response).";
+  } else if (suspiciouslyPartial && pageErrors.length > 0) {
+    upcomingFetchError = `SportyBet upcoming fetch partially degraded (${upcomingMap.size}/${expectedTotalNum} events; ${pageErrors.slice(-2).join("; ")})`;
+  }
+
+  // Keep last good upcoming fixture list and prune kicked-off / now-live fixtures
+  let usedLastGoodFallback = false;
+  let lastGoodUpdatedAt: string | null = null;
+  const liveIds = new Set(liveMap.keys());
+
+  if (upcomingMap.size > 0 && !suspiciouslyPartial) {
+    // Healthy fresh fetch: update lastGoodUpcomingByRegion
+    const freshUpcoming = Array.from(upcomingMap.values()).filter(
+      (ev) => ev.estimateStartTime > nowMs && !liveIds.has(ev.eventId),
+    );
+    const updatedAt = new Date(nowMs).toISOString();
+    lastGoodUpcomingByRegion.set(region, {
+      events: freshUpcoming,
+      updatedAt,
+      updatedAtMs: nowMs,
+    });
+    lastGoodUpdatedAt = updatedAt;
+  } else {
+    // Failed, empty, or degraded fetch: merge still-open future fixtures from last good snapshot
+    const recovered = pruneStartedFromLastGood(region, nowMs, liveIds);
+    if (recovered.events.length > 0) {
+      for (const ev of recovered.events) {
+        if (!upcomingMap.has(ev.eventId) && !liveMap.has(ev.eventId)) {
+          upcomingMap.set(ev.eventId, ev);
+        }
+      }
+      usedLastGoodFallback = true;
+      lastGoodUpdatedAt = recovered.updatedAt;
+    }
+  }
+
+  // Final fallback to local live_matches.json ONLY if both live and upcoming are completely empty
   if (liveMap.size === 0 && upcomingMap.size === 0) {
     try {
       const localFeed = readLiveFeed();
@@ -831,7 +1017,9 @@ async function fetchVFootballEventsUncached(
       }
       for (const m of localFeed.upcoming_matches) {
         const ev = mapLocalRecord(m, "UPCOMING");
-        if (ev && !liveMap.has(ev.eventId)) upcomingMap.set(ev.eventId, ev);
+        if (ev && ev.status === "UPCOMING" && !liveMap.has(ev.eventId)) {
+          upcomingMap.set(ev.eventId, ev);
+        }
       }
     } catch {
       // Local fallback optional
@@ -848,12 +1036,14 @@ async function fetchVFootballEventsUncached(
   );
 
   const upcoming = assignRoundPositions(
-    Array.from(upcomingMap.values()).sort(
-      (a, b) =>
-        a.estimateStartTime - b.estimateStartTime ||
-        a.league.localeCompare(b.league) ||
-        a.homeTeam.localeCompare(b.homeTeam),
-    ),
+    Array.from(upcomingMap.values())
+      .filter((ev) => ev.estimateStartTime > nowMs && !liveMap.has(ev.eventId))
+      .sort(
+        (a, b) =>
+          a.estimateStartTime - b.estimateStartTime ||
+          a.league.localeCompare(b.league) ||
+          a.homeTeam.localeCompare(b.homeTeam),
+      ),
   );
 
   // Cross-reference positions with local live_matches.json when game_id matches
@@ -882,28 +1072,42 @@ async function fetchVFootballEventsUncached(
     // Local file is optional; computed round positions already exist
   }
 
-  return { live, upcoming };
+  return {
+    live,
+    upcoming,
+    upcomingDiagnostics,
+    upcomingFetchError,
+    usedLastGoodFallback,
+    lastGoodUpdatedAt,
+  };
 }
 
 /**
  * Fetches currently LIVE and UPCOMING vFootball events directly from SportyBet factsCenter
  * with 1X2 (1), Double Chance (10), Over/Under (18), and GG/NG (29) markets.
- * Uses a 4-second in-memory TTL cache (and in-flight request deduplication) per region.
+ * Uses a 4-second in-memory TTL cache (never caches empty/errored upcoming responses)
+ * and preserves the last-good upcoming fixture list (pruning started matches on every read).
  */
 export async function fetchVFootballEvents(
   region: SportyRegion = "ng",
   forceRefresh = false,
-): Promise<{ live: VFootballEvent[]; upcoming: VFootballEvent[] }> {
+): Promise<FetchVFootballEventsResult> {
   const nowMs = Date.now();
   const cached = eventsFetchCache.get(region);
   if (!forceRefresh && cached && cached.expiresAt > nowMs) {
-    return cached.promise;
+    const res = await cached.promise;
+    // Always prune matches that kicked off since the cache entry was created
+    const freshNow = Date.now();
+    const stillUp = res.upcoming.filter((ev) => ev.estimateStartTime > freshNow);
+    return stillUp.length === res.upcoming.length
+      ? res
+      : { ...res, upcoming: stillUp };
   }
 
   const promise = fetchVFootballEventsUncached(region)
     .then((result) => {
-      // Never poison the cache with an empty response from a transient SportyBet hiccup
-      if (result.live.length === 0 && result.upcoming.length === 0) {
+      // Never poison the TTL cache with an empty or errored upcoming response
+      if (result.upcoming.length === 0 || result.upcomingFetchError) {
         const current = eventsFetchCache.get(region);
         if (current && current.promise === promise) {
           eventsFetchCache.delete(region);

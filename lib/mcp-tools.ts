@@ -555,12 +555,29 @@ export const MCP_TOOLS: McpToolDefinition[] = [
           .filter((m) => (bookableOnly ? m.bookable : true));
 
         return {
-          source: "sportybet:factsCenter (canonical live status)",
+          source: liveEventsRes.usedLastGoodFallback
+            ? "sportybet:factsCenter (last-good fallback; started matches pruned)"
+            : "sportybet:factsCenter (canonical live status)",
           updated_at: new Date().toISOString(),
           timezone: "Africa/Lagos (WAT, UTC+01:00)",
           live_count: liveEventsRes.live.length,
           upcoming_count: liveEventsRes.upcoming.length,
           total_matching: filtered.length,
+          ...(liveEventsRes.upcomingFetchError
+            ? {
+                upstream_error: liveEventsRes.upcomingFetchError,
+                used_last_good_fallback: liveEventsRes.usedLastGoodFallback,
+                last_good_updated_at: liveEventsRes.lastGoodUpdatedAt,
+              }
+            : {}),
+          upcoming_diagnostics: liveEventsRes.upcomingDiagnostics.slice(-4).map((d) => ({
+            page: d.page,
+            httpStatus: d.httpStatus,
+            bizCode: d.bizCode,
+            totalNum: d.totalNum,
+            eventsCount: d.eventsCount,
+            error: d.error,
+          })),
           matches: filtered.slice(0, effectiveLimit),
         };
       }
