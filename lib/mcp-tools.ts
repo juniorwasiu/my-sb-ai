@@ -1839,7 +1839,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: "run_odds_benchmark",
     description:
-      "Verified pre-match odds benchmark test: uses ONLY is_prematch=true & odds_timing='PREMATCH' snapshots joined to COMPLETED matches. Compares strictly past 30-day predictions vs margin-removed pre-match odds and tests odds alone vs odds + 30-day signal (past-only walk-forward), reporting Brier differences with 95% CIs by league and market plus return after margin. Says 'not enough data' when sample is small.",
+      "Frozen v1.0 verified pre-match odds benchmark: uses ONLY collector-verified pre-match snapshots (0 < lead <= 120 min) joined to COMPLETED matches. Compares strictly past 30-day predictions vs margin-removed pre-match odds and tests odds alone vs odds + 30-day signal with round-clustered (Liang-Zeger) 95% CIs by league and market plus return after margin. Requires >= 500 matches AND >= 14 separate days before issuing a verdict.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1847,28 +1847,12 @@ export const MCP_TOOLS: McpToolDefinition[] = [
           type: "string",
           description: "Optional league filter or 'ALL'.",
         },
-        minOverallMatches: {
-          type: "number",
-          description: "Minimum completed verified pre-match matches required (default 500).",
-        },
-        minSliceObservations: {
-          type: "number",
-          description: "Minimum observations per league/market slice (default 100).",
-        },
       },
       additionalProperties: false,
     },
     execute: async (args) => {
       return runOddsBenchmark({
         league: asString(args.league) || undefined,
-        minOverallMatches:
-          typeof args.minOverallMatches === "number"
-            ? args.minOverallMatches
-            : undefined,
-        minSliceObservations:
-          typeof args.minSliceObservations === "number"
-            ? args.minSliceObservations
-            : undefined,
       });
     },
   },
